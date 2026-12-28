@@ -18,7 +18,7 @@ if not os.path.exists(".secrets/gee-key.json"):
     except Exception:
         pass
 import risk_engine
-
+from v2_intelligence_page import render_v2_intelligence_page
 st.set_page_config(
     page_title="FLOODLENS — Shalla Upazila Flood Intelligence",
     page_icon="🛰️",
@@ -70,6 +70,7 @@ page = st.sidebar.radio(
         "4. Community Exposure",
         "5. IoT Risk Dispatch",
         "6. Methodology & Limitations",
+        "7. v2 Intelligence Hub"
     ],
 )
 
@@ -1012,10 +1013,7 @@ elif page == "5. IoT Risk Dispatch":
         st.subheader("Session Dispatch Log")
         st.dataframe(pd.DataFrame(st.session_state.dispatch_log), width="stretch")
 
-# ============================================================================
-# PAGE 6: METHODOLOGY & LIMITATIONS
-# ============================================================================
-else:
+elif page == "6. Methodology & Limitations":
     st.title("Methodology, Confidence Legend & Scientific Limitations")
 
     st.subheader("Verified NASA OPERA DSWx-S1 `CONF_Confidence` Interpretation")
@@ -1045,11 +1043,17 @@ else:
     st.subheader("Core Scientific & Presentation Limitations")
     st.markdown(
         """
-1. **Historical monitoring, not prediction:** FLOODLENS maps past satellite-observed water extent; it does not forecast future floods.
+1. **Monitoring vs. experimental ML outlook:** Pages 1–6 map historical satellite-observed water extent. Page 7 (`v2 Intelligence Hub`) adds an experimental 24h/48h/72h Random Forest outlook (`floodlens-rf-v2.0`) with p10–p90 uncertainty bands, not a certified operational flood-warning or hydrological forecast.
 2. **30-metre spatial resolution:** Individual houses, narrow village roads, and small drainage channels cannot be confirmed as flooded from 30 m radar pixels alone.
 3. **Viewing-geometry sensitivity:** Sentinel-1 passes at `~11:57 UTC` and `~23:56 UTC` exhibit occasional monsoon under-detection (e.g., `2025-08-18`), so same-pass comparisons (`~12:05` or `~23:48 UTC`) are used for change detection.
 4. **Non-continuous observations:** Observations occur every few days rather than continuously, with a documented sensor-transition gap between `2026-07-16` and `2026-09-13` (Sentinel-1A → Sentinel-1D).
 5. **Boundary accuracy:** All Shalla calculations use the verified HDX ADM3 polygon (`258.68 km²` geodesic area), superseding the earlier temporary test rectangle (`314.74 km²`).
 6. **ADM4 union boundary alignment:** Union rankings filter geoBoundaries BGD ADM4 (clipped to HDX ADM3) to Shalla's 4 core unions (`248.93 km²`, `96.23%` of area; `Sulla` normalized to `Shalla`) and exclude 12 tiny perimeter slivers (`9.75 km²`, `3.77%`), documented in the reconciliation expander on Page 4.
+7. **Modeled river discharge, not gauge height:** GloFAS discharge data on Page 7 represents modeled flow volume (`m³/s`), not physical river-stage height in metres.
+8. **Exposed population proxy:** Union-level exposed population estimates assume uniform WorldPop (`100 m`) density within each union (area-proportional scaling).
+9. **Local Cloud AI backend:** The ESP32 telemetry fusion tester in Page 7 calls a local FastAPI server (`cloud_ai_server.py` at `127.0.0.1:8000`) and is unavailable from cloud-hosted Streamlit deployments.
         """
     )
+
+elif page == "7. v2 Intelligence Hub":
+    render_v2_intelligence_page()
