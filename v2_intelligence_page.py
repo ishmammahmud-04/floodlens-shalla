@@ -336,10 +336,11 @@ def _render_provenance_panel(
 
     with st.expander("Data Provenance, Granule Audit & Scientific Methodology", expanded=False):
         st.markdown(
-            "**Scientific Distinction:** Newly mapped water represents pixels classified as "
-            "non-water in the earlier observation and water in the later observation, where both "
-            "observations have valid data. This change does **not** independently establish flood "
-            "damage or distinguish all seasonal water expansion from damaging inundation."
+            "**Scientific Distinction & 30 m Limitation:** Newly mapped water represents pixels classified "
+            "as non-water in the earlier observation and water in the later observation, where both "
+            "observations have valid data. Because OPERA DSWx-S1 has 30 m pixel spacing, satellite observations "
+            "alone cannot confirm damage to individual houses, roads, or crops, nor distinguish all seasonal "
+            "water expansion from damaging inundation."
         )
 
         change_row: dict[str, Any] | None = None
@@ -761,9 +762,9 @@ def _render_union_map(df: pd.DataFrame) -> None:
 def _render_multisource_tab() -> dict[str, Any]:
     st.subheader("Multi-Source Data Health & Graceful Fallback")
     st.caption(
-        "Combines Sentinel-1 SAR (30 m), Copernicus GLO-30 DEM (30 m), WorldPop (100 m), "
-        "Open-Meteo Rainfall (mm/day), and GloFAS modeled River Discharge (m³/s — flow volume, "
-        "not physical water-level gauge height in metres)."
+        "Combines Sentinel-1 SAR (30 m), Copernicus GLO-30 DEM (30 m), WorldPop 2020 estimates (100 m), "
+        "Open-Meteo grid-based rainfall proxy (mm/day), and GloFAS modeled river discharge proxy "
+        "(m³/s — flow volume, not a local Shalla gauge height in metres)."
     )
 
     col_btn, col_note = st.columns([1.2, 2.8])
@@ -819,8 +820,11 @@ def _render_multisource_tab() -> dict[str, Any]:
 
     m1, m2, m3 = st.columns(3)
     m1.metric("Pipeline Mode", health["mode"])
-    m2.metric("Multi-Source Confidence", f"{health['confidence_score']:.3f}")
-    m3.metric("Confidence Tier", health["confidence_tier"])
+    m2.metric("Data Availability Score", f"{health['confidence_score']:.3f}")
+    m3.metric("Availability Tier", health["confidence_tier"])
+    st.caption(
+        "Data Availability Score reflects source availability and freshness only — not prediction accuracy."
+    )
     if health["mode"] == "FULL":
         st.success(health["note"])
     else:
@@ -929,9 +933,9 @@ def _render_multisource_tab() -> dict[str, Any]:
 def _render_priority_tab(data_health: dict[str, Any]) -> None:
     st.subheader("Explainable Union Priority Score & What-If Simulator")
     st.caption(
-        "Ranks Shalla's 4 core unions (248.93 km², 96.23% of area; 128,494 WorldPop, 96.12% of total) "
-        "using transparent factor contributions. Exposed population is an illustrative area-proportional "
-        "proxy (uniform density assumed within each union — not confirmed flood impact or damage)."
+        "Ranks Shalla's 4 core unions (248.93 km², 96.23% of area; 128,494 WorldPop 2020 estimate, 96.12% of total) "
+        "using transparent factor contributions. Potentially exposed population is a spatial estimate "
+        "(uniform density assumed within each union — not a verified count of affected residents)."
     )
 
     c_mode, c_boats, c_min = st.columns([2.2, 1.0, 0.9])
@@ -945,8 +949,8 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
             "snapshot": "Latest Single-Date Snapshot (2026-12-25)",
         }[m],
     )
-    total_boats = c_boats.slider("Available Rescue Boats", 2, 30, 10, key="v2_boats")
-    min_boats = c_min.slider("Min Boats / Union", 0, 3, 1, key="v2_min_boats")
+    total_boats = c_boats.slider("Hypothetical Boats Available for Allocation", 2, 30, 10, key="v2_boats")
+    min_boats = c_min.slider("Min Hypothetical Boats / Union", 0, 3, 1, key="v2_min_boats")
 
     with st.expander("What-If Scenario Sliders & Factor Weights", expanded=True):
         s1, s2 = st.columns(2)
@@ -1007,8 +1011,8 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
         st.info("WHAT-IF SIMULATION ACTIVE — illustrative sensitivity test only, not a hydrological forecast.")
     if data_health.get("mode") == "FALLBACK":
         st.warning(
-            f"Running with degraded multi-source confidence ({summary['data_confidence_score']:.3f}) "
-            "from Tab 1 outage toggles — human sign-off flags automatically enforced."
+            f"Running with degraded Data Availability Score ({summary['data_confidence_score']:.3f}) "
+            "from Tab 1 outage toggles — human approval required."
         )
 
     st.markdown(f"**Why #1 ({summary['top_union']})?**  \n{summary['why_number_one']}")
@@ -1122,8 +1126,11 @@ def _render_cloud_ai_tab() -> None:
         )
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("2026 Holdout MAE (ML)", f"{hm.get('ml_mae_pct_points', 'N/A')} pp")
-        m1.caption(f"vs Persistence: {hm.get('persistence_mae_pct_points', 'N/A')} pp")
+        m1.metric("2026 Holdout MAE (RF)", f"{hm.get('ml_mae_pct_points', 'N/A')} pp")
+        m1.caption(
+            f"Persistence baseline: {hm.get('persistence_mae_pct_points', 'N/A')} pp "
+            "(RF does not outperform persistence in MAE)"
+        )
         m2.metric("2026 Holdout R²", f"{hm.get('ml_r2', 'N/A')}")
         m2.caption(f"vs Persistence: {hm.get('persistence_r2', 'N/A')}")
         m3.metric("Tier Accuracy (2026)", f"{hm.get('tier_accuracy_pct', 'N/A')}%")
@@ -1150,9 +1157,9 @@ def _render_cloud_ai_tab() -> None:
                         f"{row['predicted_water_pct']:.1f}% ({row['estimated_risk_tier']})",
                     )
                     st.caption(
-                        f"p10–p90: {row['interval_p10_pct']:.1f}–{row['interval_p90_pct']:.1f}% | "
+                        f"Ensemble spread (p10–p90): {row['interval_p10_pct']:.1f}–{row['interval_p90_pct']:.1f}% | "
                         f"P(HIGH): **{row['prob_high_flood_pct']:.1f}%** | "
-                        f"Conf: **{row['confidence_score']:.3f} ({row['confidence_tier']})**"
+                        f"Avail: **{row['confidence_score']:.3f} ({row['confidence_tier']})**"
                     )
 
             fig_u = go.Figure()
@@ -1164,7 +1171,7 @@ def _render_cloud_ai_tab() -> None:
                     fillcolor="rgba(14, 165, 233, 0.22)",
                     line=dict(color="rgba(255,255,255,0)"),
                     hoverinfo="skip",
-                    name="200-Tree p10–p90 Uncertainty Band",
+                    name="200-Tree Model Ensemble Spread (p10–p90)",
                 )
             )
             fig_u.add_trace(
@@ -1180,7 +1187,7 @@ def _render_cloud_ai_tab() -> None:
             fig_u.add_hline(y=25, line_dash="dot", line_color="#ca8a04", annotation_text="MODERATE (25%)")
             y_top = max(75.0, (max(y_p90) + 10.0) if y_p90 else 75.0)
             fig_u.update_layout(
-                title=dict(text="24h / 48h / 72h Water Extent Outlook with Uncertainty Band", y=0.95, yanchor="top"),
+                title=dict(text="Experimental 24h / 48h / 72h Outlook (Model Ensemble Spread)", y=0.95, yanchor="top"),
                 height=370,
                 yaxis=dict(range=[0, y_top], title="Predicted Water % of Shalla"),
                 margin=dict(l=20, r=20, t=78, b=45),
