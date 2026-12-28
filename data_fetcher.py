@@ -8,6 +8,7 @@ extent breakdown, and safely appends new rows without corrupting existing data.
 import argparse
 import json
 import os
+import satellite_processing as sp
 import tempfile
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
@@ -158,21 +159,28 @@ def compute_daily_row(
     shalla_geom: "ee.Geometry",
     shalla_geom_area_km2: float,
     shalla_source_area_km2: float,
+    pass_filter: Optional[str] = None,
 ) -> Optional[Dict]:
-    """Compute one FLOODLENS row for a single UTC date from OPERA/DSWX/L3_V1/S1."""
-    next_day = (
-        datetime.strptime(obs_date, "%Y-%m-%d") + timedelta(days=1)
-    ).strftime("%Y-%m-%d")
-    day_col = filtered_col.filterDate(obs_date, next_day).sort("system:time_start")
-
-    granule_count = int(day_col.size().getInfo())
-    if granule_count == 0:
+    """Compute one FLOODLENS row for a single UTC date using the shared mosaic policy."""
+    mosaic, meta = sp.build_daily_mosaic(
+        obs_date=obs_date,
+        region=shalla_geom,
+        pass_filter=pass_filter,
+        collection=filtered_col,
+        allow_empty=True,
+    )
+    if mosaic is None:
         return None
 
-    first_granule_id = str(day_col.first().get("system:index").getInfo())
+    if not meta["pass_compatible"]:
+        print(
+            f"  [WARN] {obs_date}: mixed acquisition passes detected "
+            f"({meta['orbit_passes']}); consider setting pass_filter."
+        )
 
-    # Mosaic multiple same-day granules so overlapping tiles are never double-counted.
-    wtr = day_col.mosaic().select(WTR_BAND)
+    granule_count = meta["granule_count"]
+    first_granule_id = meta["first_granule_id"]
+    wtr = mosaic.select(WTR_BAND)
     area_km2 = ee.Image.pixelArea().divide(1e6)
 
     valid_mask = wtr.eq(0).Or(wtr.eq(1)).Or(wtr.eq(3))
@@ -216,7 +224,6 @@ def compute_daily_row(
     footprint = valid_obs + hand_masked + layover_shadow + other_masked + other_lt250
 
     if footprint <= 0.0:
-        # Bounding box touched the polygon edge without covering any pixel inside.
         return None
 
     missing_tile = max(0.0, shalla_geom_area_km2 - footprint)
@@ -249,7 +256,6 @@ def compute_daily_row(
         "water_pct_of_shalla": water_pct_of_shalla,
         "is_usable": is_usable,
     }
-
 
 def save_csv_atomic(df: pd.DataFrame, csv_path: str) -> None:
     """Write via a temp file and replace atomically so interrupted runs cannot corrupt the CSV."""

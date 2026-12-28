@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import satellite_processing as sp
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
@@ -103,47 +104,23 @@ def _extract_union_meta(props: Dict) -> Tuple[str, str, str]:
 
 
 def _build_daily_mosaic(
-    obs_date: str, region: ee.Geometry
+    obs_date: str,
+    region: ee.Geometry,
+    pass_filter: Optional[str] = None,
 ) -> Tuple[ee.Image, int, str]:
-    """
-    Build a deterministic same-day mosaic over the union geometry.
-    Priority: open water (1) > inundated veg (3) > not water (0) > masked (250/251).
-    Using qualityMosaic ensures CONF_Confidence comes from the exact winning pixel.
-    """
-    dt_start = datetime.strptime(obs_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    dt_end = dt_start + timedelta(days=1)
-
-    day_col = (
-        ee.ImageCollection(OPERA_COLLECTION)
-        .filterBounds(region)
-        .filterDate(dt_start.strftime("%Y-%m-%d"), dt_end.strftime("%Y-%m-%d"))
+    """Delegate to the shared deterministic daily mosaic helper."""
+    mosaic, meta = sp.build_daily_mosaic(
+        obs_date=obs_date,
+        region=region,
+        pass_filter=pass_filter,
+        allow_empty=False,
     )
-    granule_count = int(day_col.size().getInfo())
-    if granule_count == 0:
-        raise ValueError(
-            f"No {OPERA_COLLECTION} granules found over Shalla unions on {obs_date} UTC."
+    if not meta["pass_compatible"]:
+        print(
+            f"  [WARN] {obs_date}: mixed acquisition passes detected "
+            f"({meta['orbit_passes']}); verify pass compatibility."
         )
-
-    first_granule = str(
-        day_col.sort("system:time_start").first().get("system:index").getInfo() or ""
-    )
-
-    def _add_priority(img: ee.Image) -> ee.Image:
-        wtr = img.select("WTR_Water_classification")
-        conf = img.select("CONF_Confidence")
-        valid = wtr.lt(250)
-        prio = (
-            ee.Image(1)
-            .where(valid, 2)
-            .where(wtr.eq(3), 3)
-            .where(wtr.eq(1), 4)
-            .rename("prio")
-        )
-        return wtr.addBands(conf).addBands(prio)
-
-    mosaic = day_col.map(_add_priority).qualityMosaic("prio")
-    return mosaic, granule_count, first_granule
-
+    return mosaic, meta["granule_count"], meta["first_granule_id"]
 
 def _area_band(mask_img: ee.Image, name: str, px_area_km2: ee.Image) -> ee.Image:
     return px_area_km2.updateMask(mask_img).rename(name)

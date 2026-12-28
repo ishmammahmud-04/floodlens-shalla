@@ -1,0 +1,75 @@
+{
+  "mosaic_method": "qualityMosaic_prio_v1 (open_water=5 > inund_veg=4 > not_water=3 > other_lt250=2 > masked_ge250=1)",
+  "t1": {
+    "obs_date": "2025-04-06",
+    "acquisition_time_utc": "2025-04-06T12:05:24Z",
+    "acquisition_times_utc": [
+      "2025-04-06T12:05:24Z"
+    ],
+    "platform": "S1A",
+    "platforms": [
+      "S1A"
+    ],
+    "orbit_pass": "~12:05 UTC (Consistent)",
+    "orbit_passes": [
+      "~12:05 UTC (Consistent)"
+    ],
+    "pass_compatible": true,
+    "pass_filter": null,
+    "granule_count": 1,
+    "granule_ids": [
+      "T46RCN_20250406T120524Z_20250407T052435Z_S1A"
+    ],
+    "first_granule_id": "T46RCN_20250406T120524Z_20250407T052435Z_S1A",
+    "mosaic_method": "qualityMosaic_prio_v1 (open_water=5 > inund_veg=4 > not_water=3 > other_lt250=2 > masked_ge250=1)",
+    "processing_timestamp_utc": "2026-12-28T16:03:34+00:00"
+  },
+  "t2": {
+    "obs_date": "2025-06-17",
+    "acquisition_time_utc": "2025-06-17T12:04:54Z",
+    "acquisition_times_utc": [
+      "2025-06-17T12:04:54Z"
+    ],
+    "platform": "S1A",
+    "platforms": [
+      "S1A"
+    ],
+    "orbit_pass": "~12:05 UTC (Consistent)",
+    "orbit_passes": [
+      "~12:05 UTC (Consistent)"
+    ],
+    "pass_compatible": true,
+    "pass_filter": null,
+    "granule_count": 1,
+    "granule_ids": [
+      "T46RCN_20250617T120454Z_20250626T161952Z_S1A"
+    ],
+    "first_granule_id": "T46RCN_20250617T120454Z_20250626T161952Z_S1A",
+    "mosaic_method": "qualityMosaic_prio_v1 (open_water=5 > inund_veg=4 > not_water=3 > other_lt250=2 > masked_ge250=1)",
+    "processing_timestamp_utc": "2026-12-28T16:03:37+00:00"
+  },
+  "latest": {
+    "obs_date": "2026-12-25",
+    "acquisition_time_utc": "2026-12-25T23:46:46Z",
+    "acquisition_times_utc": [
+      "2026-12-25T23:46:46Z"
+    ],
+    "platform": "S1D",
+    "platforms": [
+      "S1D"
+    ],
+    "orbit_pass": "~23:48 UTC (Consistent)",
+    "orbit_passes": [
+      "~23:48 UTC (Consistent)"
+    ],
+    "pass_compatible": true,
+    "pass_filter": null,
+    "granule_count": 1,
+    "granule_ids": [
+      "T46RCN_20261225T234646Z_20261226T034905Z_S1D"
+    ],
+    "first_granule_id": "T46RCN_20261225T234646Z_20261226T034905Z_S1D",
+    "mosaic_method": "qualityMosaic_prio_v1 (open_water=5 > inund_veg=4 > not_water=3 > other_lt250=2 > masked_ge250=1)",
+    "processing_timestamp_utc": "2026-12-28T16:03:38+00:00"
+  }
+}

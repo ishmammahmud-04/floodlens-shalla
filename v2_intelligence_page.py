@@ -3,9 +3,11 @@ FLOODLENS v2 — Intelligence Hub Page (Drop-in Page 7 for app.py)
 
 Requires zero changes to Pages 1–6:
 - Tab 1: Multi-Source Data Health & Live Outage Fallback Simulator
-- Tab 2: Explainable Union Priority Score, Satellite & Flood Progression Radar Map,
+- Tab 2: Explainable Union Priority Score, Real Satellite Change Map (offline PNGs +
+         GeoJSON boundaries + optional 72h progression radar), Data Provenance,
          What-If Simulator & Boat Allocation
-- Tab 3: Cloud AI 24/48/72h ML Flood Outlook, Uncertainty Band & ESP32 Telemetry Test
+- Tab 3: Cloud AI (Experimental) 24/48/72h Water-Extent Outlook, Uncertainty Band
+         & ESP32 Telemetry Test
 """
 
 from __future__ import annotations
@@ -29,11 +31,11 @@ try:
 except Exception:
     ML_IMPORT_OK = False
 
-UNION_COORDS = {
-    "Habibpur": (24.6706, 91.2626),
-    "Bahara": (24.6700, 91.2586),
-    "Atgaon": (24.6706, 91.2626),
-    "Shalla": (24.6729, 91.2694),
+FALLBACK_UNION_COORDS = {
+    "Habibpur": (24.713595, 91.310397),
+    "Bahara": (24.657899, 91.272134),
+    "Atgaon": (24.748722, 91.197892),
+    "Shalla": (24.613403, 91.236479),
 }
 
 TIER_COLORS = {
@@ -69,19 +71,20 @@ JRC_WATER_LAYERS: dict[str, str | None] = {
 }
 
 LOCAL_OVERLAY_DIR = os.path.join("cache", "maps")
-LOCAL_OVERLAY_FILES = {
-    "Sentinel-1 Dry Baseline (2025-04-06)": "s1_dry_2025-04-06.png",
-    "Sentinel-1 Monsoon Peak (2025-06-17)": "s1_peak_2025-06-17.png",
-    "Sentinel-1 Latest Pass (2026-12-25)": "s1_latest_2026-12-25.png",
-    "Copernicus DEM (<5 m Low-Lying)": "dem_lt5m.png",
-}
+HIST_CSV_NAME = "FLOODLENS_Shalla_Historical_Water_Extent_2024_2026.csv"
+UNION_SNAPSHOT_CSV_NAME = "FLOODLENS_Shalla_Unions_Snapshots.csv"
 
-LABEL_OFFSET_LAT = 0.0009
 UNION_LABEL_DIR = {
+    "Atgaon": 1,     # label above
     "Habibpur": 1,   # label above
     "Bahara": -1,    # label below
-    "Atgaon": -1,    # label below
-    "Shalla": 1,     # label above
+    "Shalla": -1,    # label below
+}
+
+CAMERA_PRESETS = {
+    "Whole Shalla Upazila (Boundaries)": (10.9, 0.0160, 0.72),
+    "Wide Haor Context": (10.1, 0.0280, 0.56),
+    "Central Zoom": (12.2, 0.0065, 0.90),
 }
 
 
@@ -106,6 +109,44 @@ def _png_to_data_uri(path: str) -> str | None:
         return None
 
 
+def _discover_local_overlays(bounds: dict[str, Any] | None) -> list[tuple[str, str, str]]:
+    """Return list of (label, filepath, kind) for available offline PNG layers."""
+    if not bounds:
+        return []
+    t1 = str(bounds.get("t1_date") or "2025-04-06")
+    t2 = str(bounds.get("t2_date") or "2025-06-17")
+    latest = str(bounds.get("latest_date") or "")
+    candidates = [
+        (f"Change Detection: {t1} → {t2}", f"s1_change_{t1}_to_{t2}.png", "change"),
+        (f"Baseline Water (T1: {t1})", f"s1_dry_{t1}.png", "water"),
+        (f"Comparison Water (T2: {t2})", f"s1_peak_{t2}.png", "water"),
+    ]
+    if latest:
+        candidates.append((f"Latest Pass Water ({latest})", f"s1_latest_{latest}.png", "water"))
+    candidates.append(("Copernicus DEM (<5 m Low-Lying)", "dem_lt5m.png", "dem"))
+
+    available: list[tuple[str, str, str]] = []
+    for label, fname, kind in candidates:
+        fpath = os.path.join(LOCAL_OVERLAY_DIR, fname)
+        if os.path.exists(fpath):
+            available.append((label, fpath, kind))
+    return available
+
+
+def _load_union_boundaries_geojson() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    adm3 = _load_json_safe(os.path.join(LOCAL_OVERLAY_DIR, "shalla_adm3.geojson"))
+    unions_raw = _load_json_safe(os.path.join(LOCAL_OVERLAY_DIR, "shalla_unions.geojson"))
+    unions_core = None
+    if unions_raw and isinstance(unions_raw.get("features"), list):
+        core_feats = [
+            f for f in unions_raw["features"]
+            if (f.get("properties") or {}).get("is_core", True)
+        ]
+        if core_feats:
+            unions_core = {"type": "FeatureCollection", "features": core_feats}
+    return adm3, unions_core
+
+
 def _tier_from_score(score: float) -> str:
     if score >= 75.0:
         return "CRITICAL"
@@ -117,16 +158,16 @@ def _tier_from_score(score: float) -> str:
 
 
 def _build_progression_steps(mode: str, outlook: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Build 12-hour timeline steps (0h -> +72h) for the weather-radar flood player."""
-    if mode == "Demo: Monsoon Flash-Flood Wave (0h → +72h)":
+    """Build 12-hour timeline steps (0h -> +72h) for the optional radar demo player."""
+    if mode == "Demo: Illustrative Surge Wave (0h → +72h)":
         return [
-            {"label": "Now (0h)", "delta_pp": 0.0, "subtitle": "Baseline Snapshot"},
-            {"label": "+12h", "delta_pp": 6.0, "subtitle": "Early Runoff Rising"},
-            {"label": "+24h", "delta_pp": 14.0, "subtitle": "Haor Lowlands Filling"},
-            {"label": "+36h", "delta_pp": 23.0, "subtitle": "Rapid Inundation Spread"},
-            {"label": "+48h", "delta_pp": 31.0, "subtitle": "HIGH Flood Alert"},
-            {"label": "+60h", "delta_pp": 37.0, "subtitle": "Peak Crest Approaching"},
-            {"label": "+72h", "delta_pp": 42.0, "subtitle": "Severe Monsoon Peak"},
+            {"label": "Now (0h)", "delta_pp": 0.0, "subtitle": "Baseline Snapshot (Illustrative Demo)"},
+            {"label": "+12h", "delta_pp": 6.0, "subtitle": "Illustrative Early Runoff Rising"},
+            {"label": "+24h", "delta_pp": 14.0, "subtitle": "Illustrative Lowlands Expanding"},
+            {"label": "+36h", "delta_pp": 23.0, "subtitle": "Illustrative Spread Accelerating"},
+            {"label": "+48h", "delta_pp": 31.0, "subtitle": "Illustrative HIGH Tier (≥60% Demo Threshold)"},
+            {"label": "+60h", "delta_pp": 37.0, "subtitle": "Illustrative Peak Approaching"},
+            {"label": "+72h", "delta_pp": 42.0, "subtitle": "Illustrative Peak Water Extent"},
         ]
 
     if mode == "Live ML Outlook (0h → +72h)" and outlook and outlook.get("horizons"):
@@ -152,7 +193,7 @@ def _build_progression_steps(mode: str, outlook: dict[str, Any] | None) -> list[
                 {
                     "label": lbl,
                     "delta_pp": round(w_val - w0, 2),
-                    "subtitle": f"ML Outlook: {w_val:.1f}% Shalla Water ({tier})",
+                    "subtitle": f"Experimental ML Outlook: {w_val:.1f}% Shalla Water ({tier})",
                 }
             )
         return steps
@@ -189,15 +230,24 @@ def _step_traces_payload(
         step_pct = max(0.0, min(99.5, base_pct + delta_pp * terrain_factor))
 
         ratio = (step_pct / base_pct) if base_pct > 0.1 else 1.0
-        step_km2 = float(r["flooded_km2"]) * ratio if base_pct > 0.1 else (
-            float(r.get("union_area_km2", 60.0)) * (step_pct / 100.0)
+        step_km2 = (
+            float(r["flooded_km2"]) * ratio
+            if base_pct > 0.1
+            else float(r.get("union_area_km2", 60.0)) * (step_pct / 100.0)
         )
-        step_pop = int(round(float(r["exposed_pop_est"]) * ratio)) if base_pct > 0.1 else int(r["exposed_pop_est"])
+        step_pop = (
+            int(round(float(r["exposed_pop_est"]) * ratio))
+            if base_pct > 0.1
+            else int(r["exposed_pop_est"])
+        )
 
-        step_score = max(5.0, min(100.0, float(r["priority_score"]) + delta_pp * 0.65 * terrain_factor))
-        step_tier = _tier_from_score(step_score) if abs(delta_pp) > 0.05 else str(r["priority_tier"])
+        step_score = max(
+            5.0, min(100.0, float(r["priority_score"]) + delta_pp * 0.65 * terrain_factor)
+        )
+        step_tier = (
+            _tier_from_score(step_score) if abs(delta_pp) > 0.05 else str(r["priority_tier"])
+        )
 
-        # Plume sizes expand visibly as projected flooded % rises
         core_sz = round((14.0 + step_pct * 0.62) * zoom_scale, 1)
         outer_sz = round((26.0 + step_pct * 1.15) * zoom_scale, 1)
         pin_sz = round(max(10.0, step_score) * 0.22 + 18.0, 1)
@@ -212,12 +262,11 @@ def _step_traces_payload(
         hovers.append(
             f"<b>#{int(r['rank'])} {r['union_name']} Union</b><br>"
             f"Priority Score: {step_score:.1f}/100 ({step_tier})<br>"
-            f"Projected Flooded: {step_pct:.1f}% ({step_km2:.2f} km²)<br>"
-            f"Est. Exposed Pop: {step_pop:,}<br>"
+            f"Mapped Water: {step_pct:.1f}% ({step_km2:.2f} km²)<br>"
+            f"Est. Potentially Exposed Pop: {step_pop:,}<br>"
             f"Allocated Boats: {int(r['allocated_boats'])}"
         )
 
-    # Trace 0: Soft outer flood-wave halo
     trace_outer = go.Scattermap(
         lat=lats if show_plumes else [],
         lon=lons if show_plumes else [],
@@ -225,10 +274,8 @@ def _step_traces_payload(
         marker=dict(size=outer_sizes if show_plumes else [], color="#38bdf8", opacity=0.22),
         hoverinfo="skip",
         showlegend=False,
-        name="Flood Outer Spread",
+        name="Water Outer Spread",
     )
-
-    # Trace 1: Core flood-extent footprint
     trace_core = go.Scattermap(
         lat=lats if show_plumes else [],
         lon=lons if show_plumes else [],
@@ -236,26 +283,26 @@ def _step_traces_payload(
         marker=dict(size=core_sizes if show_plumes else [], color="#0284c7", opacity=0.38),
         hoverinfo="skip",
         showlegend=False,
-        name="Flood Core Extent",
+        name="Water Core Extent",
     )
-
-    # Trace 2: White ring behind rescue dispatch pins
     trace_halo = go.Scattermap(
         lat=lats if show_pins else [],
         lon=lons if show_pins else [],
         mode="markers",
-        marker=dict(size=halo_sizes if show_pins else [], color="#ffffff", opacity=0.45),
+        marker=dict(size=halo_sizes if show_pins else [], color="#ffffff", opacity=0.55),
         hoverinfo="skip",
         showlegend=False,
         name="Pin Halo",
     )
-
-    # Trace 3: Priority pins with rank badge inside
     trace_pins = go.Scattermap(
         lat=lats if show_pins else [],
         lon=lons if show_pins else [],
         mode="markers+text",
-        marker=dict(size=pin_sizes if show_pins else [], color=pin_colors if show_pins else [], opacity=0.92),
+        marker=dict(
+            size=pin_sizes if show_pins else [],
+            color=pin_colors if show_pins else [],
+            opacity=0.94,
+        ),
         text=badges if show_pins else [],
         textposition="middle center",
         textfont=dict(color="#ffffff", size=11),
@@ -264,8 +311,6 @@ def _step_traces_payload(
         showlegend=False,
         name="Core Unions",
     )
-
-    # Trace 4: Separate offset label layer so text never touches circles
     show_lbl = show_pins and show_labels
     trace_labels = go.Scattermap(
         lat=label_lats if show_lbl else [],
@@ -278,74 +323,156 @@ def _step_traces_payload(
         showlegend=False,
         name="Union Labels",
     )
-
     return [trace_outer, trace_core, trace_halo, trace_pins, trace_labels]
 
 
-def _render_union_map(df: pd.DataFrame) -> None:
-    st.markdown("**Interactive Satellite Map & Weather-Radar Flood Progression (Shalla Upazila)**")
+def _render_provenance_panel(
+    bounds: dict[str, Any] | None, audit: dict[str, Any] | None
+) -> None:
+    t1 = str((bounds or {}).get("t1_date") or "2025-04-06")
+    t2 = str((bounds or {}).get("t2_date") or "2025-06-17")
+    upazila_change_csv = f"FLOODLENS_Shalla_Change_{t1}_to_{t2}.csv"
+    union_change_csv = f"FLOODLENS_Shalla_Unions_Change_{t1}_to_{t2}.csv"
 
-    c1, c2, c3, c4 = st.columns([1.3, 1.7, 1.0, 1.1])
+    with st.expander("Data Provenance, Granule Audit & Scientific Methodology", expanded=False):
+        st.markdown(
+            "**Scientific Distinction:** Newly mapped water represents pixels classified as "
+            "non-water in the earlier observation and water in the later observation, where both "
+            "observations have valid data. This change does **not** independently establish flood "
+            "damage or distinguish all seasonal water expansion from damaging inundation."
+        )
+
+        change_row: dict[str, Any] | None = None
+        if os.path.exists(upazila_change_csv):
+            try:
+                cdf = pd.read_csv(upazila_change_csv)
+                if not cdf.empty:
+                    change_row = cdf.iloc[0].to_dict()
+            except Exception:
+                change_row = None
+
+        p1, p2 = st.columns(2)
+        with p1:
+            st.markdown(
+                f"- **Historical CSV:** `{HIST_CSV_NAME}`\n"
+                f"- **Upazila Change CSV:** `{upazila_change_csv}`\n"
+                f"- **Union Change CSV:** `{union_change_csv}`\n"
+                f"- **Union Snapshot CSV:** `{UNION_SNAPSHOT_CSV_NAME}`\n"
+                f"- **Satellite Product:** `OPERA/DSWX/L3_V1/S1` (30 m SAR)"
+            )
+        with p2:
+            if change_row:
+                st.markdown(
+                    f"- **Boundary Source:** `{change_row.get('boundary_source', 'Shalla ADM3')}`\n"
+                    f"- **Processing Timestamp (UTC):** `{change_row.get('processing_timestamp_utc', 'N/A')}`\n"
+                    f"- **Mosaic Policy:** `{change_row.get('mosaic_method', 'qualityMosaic_prio_v1')}`\n"
+                    f"- **T1 → T2 Valid Overlap:** **{float(change_row.get('valid_overlap_pct', 0.0)):.2f}%** "
+                    f"(Uncomparable/Masked: {float(change_row.get('uncomparable_masked_km2', 0.0)):.2f} km²)\n"
+                    f"- **Area Check:** Newly mapped **{float(change_row.get('newly_mapped_water_km2', 0.0)):.2f} km²**, "
+                    f"Persistent **{float(change_row.get('persistent_water_km2', 0.0)):.2f} km²**, "
+                    f"Receding **{float(change_row.get('receding_water_km2', 0.0)):.2f} km²**"
+                )
+            else:
+                st.caption(f"Run `python export_map_assets.py` to generate `{upazila_change_csv}`.")
+
+        if audit:
+            audit_rows = []
+            for label, key in (("T1 Baseline", "t1"), ("T2 Comparison", "t2"), ("Latest Pass", "latest")):
+                meta = audit.get(key) or {}
+                if not meta.get("obs_date"):
+                    continue
+                audit_rows.append(
+                    {
+                        "Role": label,
+                        "UTC Date": meta.get("obs_date"),
+                        "Acquisition UTC": meta.get("acquisition_time_utc"),
+                        "Platform": meta.get("platform"),
+                        "Orbit / Pass": meta.get("orbit_pass"),
+                        "Granules": meta.get("granule_count"),
+                        "Compatible": meta.get("pass_compatible"),
+                        "Granule ID(s)": ", ".join(meta.get("granule_ids") or []),
+                    }
+                )
+            if audit_rows:
+                st.dataframe(pd.DataFrame(audit_rows), use_container_width=True, hide_index=True)
+
+        st.caption(
+            "Offline raster overlays in `cache/maps/` are rendered at "
+            f"~{int((bounds or {}).get('grid_scale_m', 85))} m Web Mercator grid resolution via "
+            "`sampleRectangle()`, while all CSV statistics are aggregated at native 30 m scale in Earth Engine. "
+            "NASA's confidence band reflects product-level confidence, not independent ground-truth validation."
+        )
+
+
+def _render_union_map(df: pd.DataFrame) -> None:
+    st.markdown("**Geographic Satellite Map — Shalla Upazila & 4 Core Unions**")
+
+    bounds = _load_json_safe(os.path.join(LOCAL_OVERLAY_DIR, "bounds.json"))
+    audit = _load_json_safe(os.path.join(LOCAL_OVERLAY_DIR, "mosaic_audit.json"))
+    adm3_geo, unions_geo = _load_union_boundaries_geojson()
+    local_overlays = _discover_local_overlays(bounds)
+    local_labels = ["None"] + [item[0] for item in local_overlays]
+    local_lookup = {item[0]: (item[1], item[2]) for item in local_overlays}
+
+    has_local = len(local_overlays) > 0
+    default_local_idx = 1 if has_local else 0
+    default_jrc_idx = 0 if has_local else 1
+    default_prog_idx = 0 if has_local else 2
+
+    c1, c2, c3, c4 = st.columns([1.3, 1.9, 1.0, 1.3])
     basemap_name = c1.selectbox(
         "Basemap",
         list(BASEMAP_OPTIONS.keys()),
         index=0,
         key="v2_map_basemap",
     )
-    jrc_label = c2.selectbox(
-        "Historical Water Layer (EC JRC)",
-        list(JRC_WATER_LAYERS.keys()),
-        index=1,
-        key="v2_map_jrc",
-        help="Landsat-derived 1984–2021 global surface water tiles (wet vs. dry land extent, not water depth).",
+    selected_local = c2.selectbox(
+        "OPERA Satellite Layer (Offline PNG)",
+        local_labels,
+        index=default_local_idx,
+        key="v2_map_local",
+        help="Pre-generated offline satellite PNGs from cache/maps/ (zero live Earth Engine requests needed).",
     )
-    water_opacity = c3.slider("Water Opacity", 0.1, 1.0, 0.70, 0.05, key="v2_map_opacity")
+    water_opacity = c3.slider("Layer Opacity", 0.15, 1.0, 0.80, 0.05, key="v2_map_opacity")
     view_mode = c4.selectbox(
         "Camera View",
-        ["Dispatch Pins", "Whole Shalla Haor"],
+        list(CAMERA_PRESETS.keys()),
         index=0,
         key="v2_map_view",
     )
 
-    r1, r2, r3, r4 = st.columns([2.2, 1.0, 1.0, 1.0])
-    progression_mode = r1.selectbox(
-        "Flood Progression Radar (0h → +72h)",
+    r1, r2, r3, r4 = st.columns([1.7, 1.8, 0.9, 1.0])
+    jrc_label = r1.selectbox(
+        "Historical Water Context (EC JRC)",
+        list(JRC_WATER_LAYERS.keys()),
+        index=default_jrc_idx,
+        key="v2_map_jrc",
+        help="Landsat 1984–2021 global surface water reference — different sensor and period than OPERA DSWx-S1.",
+    )
+    progression_mode = r2.selectbox(
+        "72h Progression Radar (Optional)",
         [
-            "Demo: Monsoon Flash-Flood Wave (0h → +72h)",
+            "Off (Static Satellite View)",
             "Live ML Outlook (0h → +72h)",
-            "Off (Static Current View)",
+            "Demo: Illustrative Surge Wave (0h → +72h)",
         ],
-        index=0,
+        index=default_prog_idx,
         key="v2_map_prog_mode",
-        help="Press ▶ Play below the map to watch projected flood extent expand over time.",
+        help="Leave Off to inspect exact pixel-level OPERA satellite overlays; switch on to animate a 0h→72h wave.",
     )
-    show_plumes = r2.checkbox("Flood Plumes", value=True, key="v2_map_plumes")
-    show_pins = r3.checkbox("Rescue Pins", value=True, key="v2_map_pins")
-    show_labels = r4.checkbox(
-        "Pin Labels",
-        value=(view_mode == "Dispatch Pins"),
-        key="v2_map_labels",
-    )
+    show_boundaries = r3.checkbox("Boundaries", value=True, key="v2_map_boundaries")
+    show_pins = r4.checkbox("Union Pins", value=True, key="v2_map_pins")
 
-    # Optional: auto-detect your own exported Sentinel-1 / DEM transparent PNGs in cache/maps/
-    bounds_path = os.path.join(LOCAL_OVERLAY_DIR, "bounds.json")
-    local_bounds = _load_json_safe(bounds_path)
-    available_local = [
-        lbl for lbl, fname in LOCAL_OVERLAY_FILES.items()
-        if os.path.exists(os.path.join(LOCAL_OVERLAY_DIR, fname))
-    ]
-    selected_local = "None"
-    if local_bounds and available_local:
-        selected_local = st.selectbox(
-            "Local FLOODLENS Satellite Overlay (cache/maps/)",
-            ["None"] + available_local,
-            index=0,
-            key="v2_map_local",
-        )
+    t1, t2 = st.columns([1.4, 2.6])
+    show_labels = t1.checkbox("Show Union Labels", value=True, key="v2_map_labels")
+    show_plumes_opt = t2.checkbox(
+        "Show Animated Plumes (when Radar Mode is active)",
+        value=True,
+        key="v2_map_plumes",
+    )
 
     style_name, custom_base_layer = BASEMAP_OPTIONS[basemap_name]
     map_layers: list[dict[str, Any]] = []
-
     if custom_base_layer is not None:
         map_layers.append(custom_base_layer)
 
@@ -363,15 +490,16 @@ def _render_union_map(df: pd.DataFrame) -> None:
             }
         )
 
-    if selected_local != "None" and local_bounds:
-        png_path = os.path.join(LOCAL_OVERLAY_DIR, LOCAL_OVERLAY_FILES[selected_local])
+    selected_kind = "none"
+    if selected_local != "None" and bounds and selected_local in local_lookup:
+        png_path, selected_kind = local_lookup[selected_local]
         data_uri = _png_to_data_uri(png_path)
         if data_uri:
             w, s, e, n = (
-                float(local_bounds["west"]),
-                float(local_bounds["south"]),
-                float(local_bounds["east"]),
-                float(local_bounds["north"]),
+                float(bounds["west"]),
+                float(bounds["south"]),
+                float(bounds["east"]),
+                float(bounds["north"]),
             )
             map_layers.append(
                 {
@@ -383,35 +511,66 @@ def _render_union_map(df: pd.DataFrame) -> None:
                 }
             )
 
+    if show_boundaries:
+        if unions_geo:
+            map_layers.append(
+                {
+                    "below": "traces",
+                    "sourcetype": "geojson",
+                    "source": unions_geo,
+                    "type": "line",
+                    "color": "#f8fafc",
+                    "line": {"width": 1.6},
+                }
+            )
+        if adm3_geo:
+            map_layers.append(
+                {
+                    "below": "traces",
+                    "sourcetype": "geojson",
+                    "source": adm3_geo,
+                    "type": "line",
+                    "color": "#38bdf8",
+                    "line": {"width": 2.4},
+                }
+            )
+
+    # Use true Earth Engine polygon centroids from bounds.json whenever available
+    centroids_raw = (bounds or {}).get("union_centroids") or {}
+    coord_lookup = {
+        k: (float(v[0]), float(v[1]))
+        for k, v in centroids_raw.items()
+        if isinstance(v, (list, tuple)) and len(v) == 2
+    }
+    for u_name, fb in FALLBACK_UNION_COORDS.items():
+        coord_lookup.setdefault(u_name, fb)
+
     mdf = df.copy()
-    mdf["lat"] = mdf["union_name"].map(lambda u: UNION_COORDS.get(u, (24.6710, 91.2633))[0])
-    mdf["lon"] = mdf["union_name"].map(lambda u: UNION_COORDS.get(u, (24.6710, 91.2633))[1])
+    mdf["lat"] = mdf["union_name"].map(lambda u: coord_lookup.get(u, (24.682, 91.258))[0])
+    mdf["lon"] = mdf["union_name"].map(lambda u: coord_lookup.get(u, (24.682, 91.258))[1])
 
-    # Small visual separation if Habibpur & Atgaon share identical reference coordinates
-    if "Habibpur" in mdf["union_name"].values and "Atgaon" in mdf["union_name"].values:
-        h_lat = float(mdf.loc[mdf["union_name"] == "Habibpur", "lat"].iloc[0])
-        h_lon = float(mdf.loc[mdf["union_name"] == "Habibpur", "lon"].iloc[0])
-        a_lat = float(mdf.loc[mdf["union_name"] == "Atgaon", "lat"].iloc[0])
-        a_lon = float(mdf.loc[mdf["union_name"] == "Atgaon", "lon"].iloc[0])
-        if abs(h_lat - a_lat) < 0.0005 and abs(h_lon - a_lon) < 0.0005:
-            mdf.loc[mdf["union_name"] == "Atgaon", "lat"] = a_lat - 0.0013
-
-    offset = LABEL_OFFSET_LAT if view_mode == "Dispatch Pins" else LABEL_OFFSET_LAT * 4.5
+    zoom_lvl, label_offset_lat, zoom_scale = CAMERA_PRESETS[view_mode]
     mdf["label_lat"] = mdf.apply(
-        lambda r: r["lat"] + UNION_LABEL_DIR.get(r["union_name"], 1) * offset,
+        lambda r: r["lat"] + UNION_LABEL_DIR.get(r["union_name"], 1) * label_offset_lat,
         axis=1,
     )
 
-    if view_mode == "Whole Shalla Haor":
-        center_lat, center_lon, zoom_lvl, zoom_scale = 24.665, 91.265, 11.0, 0.72
+    if bounds:
+        center_lat = (float(bounds["south"]) + float(bounds["north"])) / 2.0
+        center_lon = (float(bounds["west"]) + float(bounds["east"])) / 2.0
     else:
         center_lat = float(mdf["lat"].mean())
         center_lon = float(mdf["lon"].mean())
-        zoom_lvl, zoom_scale = 13.2, 1.0
 
-    outlook_path = ml_outlook.OUTLOOK_JSON_DEFAULT if ML_IMPORT_OK else os.path.join("cache", "ml_outlook_latest.json")
+    outlook_path = (
+        ml_outlook.OUTLOOK_JSON_DEFAULT
+        if ML_IMPORT_OK
+        else os.path.join("cache", "ml_outlook_latest.json")
+    )
     outlook = _load_json_safe(outlook_path)
     steps = _build_progression_steps(progression_mode, outlook)
+    is_animated = len(steps) > 1
+    show_plumes = is_animated and show_plumes_opt
 
     initial_traces = _step_traces_payload(
         mdf=mdf,
@@ -422,7 +581,6 @@ def _render_union_map(df: pd.DataFrame) -> None:
         zoom_scale=zoom_scale,
     )
 
-    # Keep map canvas alive if all visual layers are toggled off
     if not show_plumes and not show_pins:
         initial_traces[0] = go.Scattermap(
             lat=[center_lat],
@@ -433,10 +591,8 @@ def _render_union_map(df: pd.DataFrame) -> None:
             showlegend=False,
         )
 
-    is_animated = len(steps) > 1
     frames: list[go.Frame] = []
     slider_steps: list[dict[str, Any]] = []
-
     if is_animated:
         for step in steps:
             f_traces = _step_traces_payload(
@@ -447,7 +603,7 @@ def _render_union_map(df: pd.DataFrame) -> None:
                 show_labels=show_labels,
                 zoom_scale=zoom_scale,
             )
-            frame_title = f"Shalla Flood Progression — {step['label']} | {step['subtitle']}"
+            frame_title = f"Shalla Upazila — {step['label']} | {step['subtitle']}"
             frames.append(
                 go.Frame(
                     name=step["label"],
@@ -471,25 +627,23 @@ def _render_union_map(df: pd.DataFrame) -> None:
                 }
             )
 
-    fig_map = go.Figure(data=initial_traces, frames=frames)
+    if is_animated:
+        title_text = f"Shalla Upazila — {steps[0]['label']} | {steps[0]['subtitle']}"
+    elif selected_local != "None":
+        title_text = f"Shalla Upazila — {selected_local}"
+    else:
+        title_text = f"Shalla Upazila — {basemap_name}"
 
+    fig_map = go.Figure(data=initial_traces, frames=frames)
     layout_kwargs: dict[str, Any] = dict(
-        title=dict(
-            text=(
-                f"Shalla Flood Progression — {steps[0]['label']} | {steps[0]['subtitle']}"
-                if is_animated
-                else f"Shalla Upazila — {basemap_name} & Surface Water Layers"
-            ),
-            y=0.97,
-            yanchor="top",
-        ),
+        title=dict(text=title_text, y=0.97, yanchor="top"),
         map=dict(
             style=style_name,
             layers=map_layers,
             center=dict(lat=center_lat, lon=center_lon),
             zoom=zoom_lvl,
         ),
-        height=520 if is_animated else 470,
+        height=540 if is_animated else 510,
         margin=dict(l=0, r=0, t=42, b=10),
         showlegend=False,
     )
@@ -549,7 +703,7 @@ def _render_union_map(df: pd.DataFrame) -> None:
                 "bordercolor": "#334155",
                 "font": {"color": "#cbd5e1", "size": 11},
                 "currentvalue": {
-                    "prefix": "Forecast Horizon: ",
+                    "prefix": "Horizon: ",
                     "visible": True,
                     "xanchor": "right",
                     "font": {"color": "#38bdf8", "size": 12},
@@ -561,12 +715,47 @@ def _render_union_map(df: pd.DataFrame) -> None:
     fig_map.update_layout(**layout_kwargs)
     st.plotly_chart(fig_map, use_container_width=True)
 
-    st.caption(
-        "**Satellite & Water Layers:** Esri/ArcGIS imagery + EC JRC Landsat surface water extent (1984–2021; wet vs. dry land).  \n"
-        "**Flood Progression Plumes:** Translucent cyan/blue rings visualize projected inundation growth from `0h → +72h` "
-        "(weighted by each union's `<5 m` Copernicus DEM vulnerability — illustrative spatial spread, not a 2D hydrodynamic depth mesh).  \n"
-        "**Dispatch Pins:** Color = Priority Tier (Red CRITICAL, Orange HIGH, Yellow MODERATE, Green LOW); hover any pin for live union stats."
+    # Dynamic colour-blind-friendly legend matching the active satellite layer
+    legend_lines: list[str] = []
+    if selected_kind == "change":
+        legend_lines.append(
+            "**Change Detection Legend (colour-blind-friendly):** "
+            "🔵 Blue (`#2563eb`) = Persistent mapped water | "
+            "🟠 Vermilion (`#ea580c`) = Newly mapped water | "
+            "🔷 Light Blue (`#67e8f9`) = Receding water | "
+            "⬜ Grey (`#6b7280`) = Masked / uncomparable (never treated as dry land) | "
+            "Transparent = Persistent valid non-water."
+        )
+    elif selected_kind == "water":
+        legend_lines.append(
+            "**Surface Water Legend:** "
+            "🔵 Dark Blue (`#0369a1`) = Open water | "
+            "🔷 Cyan (`#06b6d4`) = Inundated vegetation | "
+            "⬜ Grey (`#6b7280`) = Masked / unavailable pixels | "
+            "Transparent = Valid non-water."
+        )
+    elif selected_kind == "dem":
+        legend_lines.append(
+            "**Terrain Layer:** Amber (`#f59e0b`) = Copernicus GLO-30 pixels below 5 m elevation."
+        )
+
+    if show_boundaries:
+        legend_lines.append(
+            "**Boundaries:** Cyan outline = Shalla Upazila (ADM3); white outlines = 4 core unions (geoBoundaries ADM4). "
+            "Pins placed at true polygon centroids."
+        )
+    if jrc_key:
+        legend_lines.append(
+            "**Historical Water Reference:** EC JRC Landsat global surface water (1984–2021) — "
+            "contextual reference only; different sensor and observation period from OPERA DSWx-S1."
+        )
+    legend_lines.append(
+        "**Pins:** Size scales with Priority Score; color = Priority Tier "
+        "(Red CRITICAL, Orange HIGH, Yellow MODERATE, Green LOW)."
     )
+    st.caption("  \n".join(legend_lines))
+
+    _render_provenance_panel(bounds, audit)
 
 
 def _render_multisource_tab() -> dict[str, Any]:
@@ -741,8 +930,8 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
     st.subheader("Explainable Union Priority Score & What-If Simulator")
     st.caption(
         "Ranks Shalla's 4 core unions (248.93 km², 96.23% of area; 128,494 WorldPop, 96.12% of total) "
-        "using transparent factor contributions. Exposed population is an area-proportional proxy "
-        "(uniform population density assumed within each union)."
+        "using transparent factor contributions. Exposed population is an illustrative area-proportional "
+        "proxy (uniform density assumed within each union — not confirmed flood impact or damage)."
     )
 
     c_mode, c_boats, c_min = st.columns([2.2, 1.0, 0.9])
@@ -780,7 +969,7 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
         w1, w2, w3, w4 = st.columns(4)
         w_int = w1.slider("Weight: Relative Water Expansion (%)", 0.0, 1.0, 0.30, 0.05, key="v2_w_int")
         w_fp = w2.slider("Weight: Mapped Water Footprint (km²)", 0.0, 1.0, 0.20, 0.05, key="v2_w_fp")
-        w_exp = w3.slider("Weight: Pop Exposure", 0.0, 1.0, 0.30, 0.05, key="v2_w_exp")
+        w_exp = w3.slider("Weight: Pop Exposure Proxy", 0.0, 1.0, 0.30, 0.05, key="v2_w_exp")
         w_ter = w4.slider("Weight: Terrain <5 m DEM", 0.0, 1.0, 0.20, 0.05, key="v2_w_ter")
 
     try:
@@ -810,8 +999,8 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Top Priority Union", f"#1 {summary['top_union']}")
     k1.caption(f"Score: **{summary['top_score']:.1f}/100**")
-    k2.metric("4-Union Flooded Area", f"{summary['total_flooded_km2']:.2f} km²")
-    k3.metric("Est. Exposed Pop", f"{summary['total_exposed_pop_est']:,}")
+    k2.metric("4-Union Mapped Water", f"{summary['total_flooded_km2']:.2f} km²")
+    k3.metric("Est. Exposed Pop (Proxy)", f"{summary['total_exposed_pop_est']:,}")
     k4.metric("Top-2 Score Gap", f"{summary['top_two_gap_pts']:.2f} pts")
 
     if summary["is_simulated"]:
@@ -831,7 +1020,7 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
     for col, label, color in (
         ("contrib_flood_intensity", "Relative Water Expansion (%)", "#0284c7"),
         ("contrib_flood_footprint", "Mapped Water Footprint (km²)", "#0d9488"),
-        ("contrib_pop_exposure", "Est. Pop Exposure", "#ea580c"),
+        ("contrib_pop_exposure", "Est. Pop Exposure (Proxy)", "#ea580c"),
         ("contrib_terrain_vuln", "Low-Lying Terrain (<5 m)", "#7c3aed"),
     ):
         fig_p.add_trace(
@@ -875,9 +1064,9 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
             "union_name": st.column_config.TextColumn("Union"),
             "priority_score": st.column_config.NumberColumn("Score", format="%.2f"),
             "priority_tier": st.column_config.TextColumn("Tier"),
-            "flooded_pct": st.column_config.NumberColumn("Flood %", format="%.2f"),
+            "flooded_pct": st.column_config.NumberColumn("Water %", format="%.2f"),
             "flooded_km2": st.column_config.NumberColumn("km²", format="%.2f"),
-            "exposed_pop_est": st.column_config.NumberColumn("Pop Est.", format="%d"),
+            "exposed_pop_est": st.column_config.NumberColumn("Pop Proxy", format="%d"),
             "low_lying_pct_lt5m": st.column_config.NumberColumn("<5m %", format="%.1f"),
             "allocated_boats": st.column_config.NumberColumn("Boats", width="small"),
             "requires_human_signoff": st.column_config.CheckboxColumn("Sign-off"),
@@ -894,8 +1083,16 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
 def _render_cloud_ai_tab() -> None:
     st.subheader("Cloud AI (Experimental): 24h / 48h / 72h Water-Extent Outlook & Uncertainty")
 
-    outlook_path = ml_outlook.OUTLOOK_JSON_DEFAULT if ML_IMPORT_OK else os.path.join("cache", "ml_outlook_latest.json")
-    metrics_path = ml_outlook.METRICS_PATH_DEFAULT if ML_IMPORT_OK else os.path.join("models", "ml_metrics.json")
+    outlook_path = (
+        ml_outlook.OUTLOOK_JSON_DEFAULT
+        if ML_IMPORT_OK
+        else os.path.join("cache", "ml_outlook_latest.json")
+    )
+    metrics_path = (
+        ml_outlook.METRICS_PATH_DEFAULT
+        if ML_IMPORT_OK
+        else os.path.join("models", "ml_metrics.json")
+    )
 
     if ML_IMPORT_OK and os.path.exists(ml_outlook.MODEL_PATH_DEFAULT):
         if st.button("Re-run 24/48/72h ML Outlook from Latest Snapshot", key="v2_rerun_ml"):
@@ -930,7 +1127,7 @@ def _render_cloud_ai_tab() -> None:
         m2.metric("2026 Holdout R²", f"{hm.get('ml_r2', 'N/A')}")
         m2.caption(f"vs Persistence: {hm.get('persistence_r2', 'N/A')}")
         m3.metric("Tier Accuracy (2026)", f"{hm.get('tier_accuracy_pct', 'N/A')}%")
-        m4.metric("HIGH-Flood ROC-AUC", f"{hm.get('high_flood_roc_auc', 'N/A')}")
+        m4.metric("HIGH-Tier ROC-AUC", f"{hm.get('high_flood_roc_auc', 'N/A')}")
 
         horizons = outlook.get("horizons", {})
         if horizons:
@@ -1056,12 +1253,12 @@ def render_v2_intelligence_page() -> None:
     st.title("FLOODLENS v2 — Intelligence Hub")
     st.markdown(
         "Multi-source hydrometeorological context, explainable union rescue prioritization, "
-        "interactive What-If scenario analysis, and Cloud AI 24/48/72h outlook."
+        "offline satellite change maps, What-If scenario analysis, and experimental Cloud AI outlook."
     )
     tab1, tab2, tab3 = st.tabs(
         [
             "1. Multi-Source Health & Fallback",
-            "2. Explainable Priority & What-If",
+            "2. Explainable Priority & Change Map",
             "3. Cloud AI 24–72h ML Outlook",
         ]
     )
