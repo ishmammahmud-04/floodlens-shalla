@@ -1,5 +1,5 @@
 """
-FLOODLENS v2 — Cloud AI Flood Risk & Uncertainty Engine (24h / 48h / 72h)
+FLOODLENS v2 — Cloud AI Experimental Water-Extent Outlook & Uncertainty Engine (24h / 48h / 72h)
 
 Trains a leakage-aware scikit-learn Random Forest ensemble aligning:
   - Target: Historical Sentinel-1 mapped water % of Shalla Upazila
@@ -88,7 +88,7 @@ def _doy_trig(date_str: str) -> tuple[float, float]:
 
 def _tier_from_water_pct(water_pct: float) -> tuple[str, str]:
     if water_pct >= 60.0:
-        return "HIGH", "ISSUE_WARNING"
+        return "HIGH", "PRIORITIZE_FIELD_ASSESSMENT"
     if water_pct >= 25.0:
         return "MODERATE", "INCREASE_MONITORING"
     return "LOW", "NORMAL_MONITORING"
@@ -371,7 +371,7 @@ def predict_horizons(
     out_json: str = OUTLOOK_JSON_DEFAULT,
     override_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate +24h, +48h, +72h flood risk outlook with uncertainty bands."""
+    """Generate +24h, +48h, +72h Experimental Water-Extent Outlook outlook with uncertainty bands."""
     if not os.path.exists(model_path):
         raise FileNotFoundError(
             f"Trained model not found at {model_path}. Run `python ml_outlook.py --train` first."
@@ -467,7 +467,7 @@ def predict_horizons(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="FLOODLENS v2 ML Flood Risk & Uncertainty Engine.")
+    parser = argparse.ArgumentParser(description="FLOODLENS v2 ML Experimental Water-Extent Outlook & Uncertainty Engine.")
     parser.add_argument("--train", action="store_true", help="Train and evaluate the Random Forest models.")
     parser.add_argument("--predict", action="store_true", help="Generate +24h/+48h/+72h outlook JSON.")
     parser.add_argument("--hist-csv", default=HIST_CSV_DEFAULT)
@@ -500,7 +500,7 @@ def main() -> None:
         out = predict_horizons(hist_csv=args.hist_csv, snapshot_json=args.snapshot_json)
         ls = out["last_clean_satellite"]
         print(
-            f"\n=== 24h / 48h / 72h Flood Risk Outlook (Anchor: {ls['obs_date']} = {ls['water_pct']:.2f}% {ls['risk_level']}) ==="
+            f"\n=== 24h / 48h / 72h Experimental Water-Extent Outlook Outlook (Anchor: {ls['obs_date']} = {ls['water_pct']:.2f}% {ls['risk_level']}) ==="
         )
         for h, row in out["horizons"].items():
             print(

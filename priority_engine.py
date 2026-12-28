@@ -49,8 +49,8 @@ DEFAULT_WEIGHTS = {
 }
 
 FACTOR_LABELS = {
-    "flood_intensity": "Flood Intensity (% of union)",
-    "flood_footprint": "Flood Footprint (km² scale)",
+    "flood_intensity": "Relative Water Expansion (% of union)",
+    "flood_footprint": "Mapped Water Footprint (km² scale)",
     "pop_exposure": "Est. Population Exposure",
     "terrain_vuln": "Low-Lying Terrain (<5 m DEM)",
 }

@@ -588,15 +588,15 @@ elif page == "4. Community Exposure":
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric(
-        "Highest Flood Intensity",
+        "Highest Relative Water Expansion",
         str(top_int_row["union_name"]),
-        f"{float(top_int_row['newly_mapped_pct_of_union']):.2f}% newly flooded",
+        f"{float(top_int_row['newly_mapped_pct_of_union']):.2f}% newly mapped water",
         delta_color="inverse",
     )
     k2.metric(
-        "Largest Flood Footprint",
+        "Largest Mapped Water Footprint",
         str(top_area_row["union_name"]),
-        f"{float(top_area_row['newly_mapped_water_km2']):.2f} km² newly flooded",
+        f"{float(top_area_row['newly_mapped_water_km2']):.2f} km² newly mapped water",
         delta_color="inverse",
     )
     k3.metric(
@@ -733,7 +733,7 @@ elif page == "4. Community Exposure":
             "t2_water_km2": f"T2 Water ({t2_date}, km²)",
             "t2_water_pct": "T2 Water (%)",
             "newly_mapped_water_km2": "Newly Mapped (km²)",
-            "newly_mapped_pct_of_union": "Newly Flooded (%)",
+            "newly_mapped_pct_of_union": "newly mapped water (%)",
             "share_of_4_union_new_water_pct": "Share of 4-Union New Water (%)",
             "valid_overlap_pct": "Valid Overlap (%)",
         }
@@ -905,7 +905,7 @@ tiny edge slivers** from neighboring unions.
                         "union_name": "Neighboring Fragment",
                         "union_area_km2": "Sliver Area (km²)",
                         "newly_mapped_water_km2": "Newly Mapped (km²)",
-                        "newly_mapped_pct_of_union": "Newly Flooded (%)",
+                        "newly_mapped_pct_of_union": "newly mapped water (%)",
                     }
                 ),
                 width="stretch",
@@ -1036,7 +1036,7 @@ elif page == "6. Methodology & Limitations":
 | `UNKNOWN` | `VERIFY_PASS_QUALITY` | Variable pass (`~11:57` / `~23:56 UTC`) in Jun–Oct with `< 25%` water |
 | `LOW` | `NORMAL_MONITORING` | `< 25%` of Shalla (`< 64.67 km²`) |
 | `MODERATE` | `INCREASE_MONITORING` | `25%` to `< 60%` of Shalla (`64.67–155.20 km²`) |
-| `HIGH` | `ISSUE_WARNING` | `>= 60%` of Shalla (`>= 155.21 km²`) |
+| `HIGH` | `PRIORITIZE_FIELD_ASSESSMENT` | `>= 60%` of Shalla (`>= 155.21 km²`) |
         """
     )
 

@@ -1,10 +1,12 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import risk_engine
+
 HOST = "127.0.0.1"
 PORT = 8000
+MAX_BODY_BYTES = 65536
 
-REQUIRED_KEYS = {"system", "location", "risk_level", "water_area_km2", "action"}
 INDICATOR_MAP = {
     "LOW": "GREEN=ON  | YELLOW=OFF | RED=OFF | BUZZER=OFF",
     "MODERATE": "GREEN=OFF | YELLOW=ON  | RED=OFF | BUZZER=OFF",
@@ -13,9 +15,13 @@ INDICATOR_MAP = {
 }
 
 
+def _reject_json_constant(token: str):
+    raise ValueError(f"Non-finite JSON constant rejected: {token}")
+
+
 class MockESP32Handler(BaseHTTPRequestHandler):
     def _send_json(self, status_code: int, body: dict):
-        encoded = json.dumps(body).encode("utf-8")
+        encoded = json.dumps(body, allow_nan=False).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
@@ -40,34 +46,43 @@ class MockESP32Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"status": "error", "reason": "not_found"})
             return
 
-        length = int(self.headers.get("Content-Length", 0))
-        if length == 0:
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._send_json(400, {"status": "rejected", "reason": "invalid_content_length"})
+            return
+
+        if length <= 0:
             self._send_json(400, {"status": "rejected", "reason": "empty_body"})
+            return
+        if length > MAX_BODY_BYTES:
+            self._send_json(400, {"status": "rejected", "reason": "payload_too_large"})
             return
 
         raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
         try:
-            data = json.loads(raw_body)
-        except json.JSONDecodeError:
-            print("\n[REJECTED] Invalid JSON received.")
-            self._send_json(400, {"status": "rejected", "reason": "invalid_json"})
+            data = json.loads(raw_body, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError) as err:
+            print(f"\n[REJECTED] Invalid JSON received: {err}")
+            self._send_json(400, {"status": "rejected", "reason": "invalid_json", "errors": [str(err)]})
             return
 
-        if not isinstance(data, dict) or not REQUIRED_KEYS.issubset(data.keys()):
-            print(f"\n[REJECTED] Missing required fields: {data}")
-            self._send_json(400, {"status": "rejected", "reason": "missing_fields"})
+        is_valid, errors = risk_engine.validate_payload(data)
+        if not is_valid:
+            print(f"\n[REJECTED] Payload validation failed: {errors}")
+            self._send_json(400, {"status": "rejected", "reason": "validation_failed", "errors": errors})
             return
 
-        risk = str(data.get("risk_level", "")).upper()
-        if risk not in INDICATOR_MAP:
-            print(f"\n[REJECTED] Unknown risk_level: {risk}")
-            self._send_json(400, {"status": "rejected", "reason": "invalid_risk_level"})
-            return
+        risk = data["risk_level"]
+        action = data["action"]
 
         print("\n=== MOCK ESP32 RECEIVED FLOODLENS MESSAGE ===")
         print(f"Location : {data.get('location')} | Date: {data.get('obs_date', 'N/A')}")
-        print(f"Water    : {data.get('water_area_km2')} km² | Mode: {data.get('mode', 'N/A')}")
-        print(f"Risk     : {risk} | Action: {data.get('action')}")
+        print(
+            f"Water    : {data.get('water_area_km2')} km² | "
+            f"Coverage: {data.get('valid_coverage_pct')}% | Mode: {data.get('mode', 'N/A')}"
+        )
+        print(f"Risk     : {risk} | Action: {action}")
         print(f"Outputs  : {INDICATOR_MAP[risk]}")
 
         self._send_json(
@@ -75,6 +90,7 @@ class MockESP32Handler(BaseHTTPRequestHandler):
             {
                 "status": "received",
                 "risk_level": risk,
+                "action": action,
                 "message_id": data.get("message_id"),
                 "indicator_state": INDICATOR_MAP[risk],
             },

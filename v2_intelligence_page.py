@@ -778,8 +778,8 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
         )
 
         w1, w2, w3, w4 = st.columns(4)
-        w_int = w1.slider("Weight: Flood Intensity (%)", 0.0, 1.0, 0.30, 0.05, key="v2_w_int")
-        w_fp = w2.slider("Weight: Flood Footprint (km²)", 0.0, 1.0, 0.20, 0.05, key="v2_w_fp")
+        w_int = w1.slider("Weight: Relative Water Expansion (%)", 0.0, 1.0, 0.30, 0.05, key="v2_w_int")
+        w_fp = w2.slider("Weight: Mapped Water Footprint (km²)", 0.0, 1.0, 0.20, 0.05, key="v2_w_fp")
         w_exp = w3.slider("Weight: Pop Exposure", 0.0, 1.0, 0.30, 0.05, key="v2_w_exp")
         w_ter = w4.slider("Weight: Terrain <5 m DEM", 0.0, 1.0, 0.20, 0.05, key="v2_w_ter")
 
@@ -829,8 +829,8 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
     ordered_df = df.sort_values("priority_score", ascending=True)
     fig_p = go.Figure()
     for col, label, color in (
-        ("contrib_flood_intensity", "Flood Intensity (%)", "#0284c7"),
-        ("contrib_flood_footprint", "Flood Footprint (km²)", "#0d9488"),
+        ("contrib_flood_intensity", "Relative Water Expansion (%)", "#0284c7"),
+        ("contrib_flood_footprint", "Mapped Water Footprint (km²)", "#0d9488"),
         ("contrib_pop_exposure", "Est. Pop Exposure", "#ea580c"),
         ("contrib_terrain_vuln", "Low-Lying Terrain (<5 m)", "#7c3aed"),
     ):
@@ -892,7 +892,7 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
 
 
 def _render_cloud_ai_tab() -> None:
-    st.subheader("Cloud AI: 24h / 48h / 72h Flood Risk Outlook & Uncertainty")
+    st.subheader("Cloud AI (Experimental): 24h / 48h / 72h Water-Extent Outlook & Uncertainty")
 
     outlook_path = ml_outlook.OUTLOOK_JSON_DEFAULT if ML_IMPORT_OK else os.path.join("cache", "ml_outlook_latest.json")
     metrics_path = ml_outlook.METRICS_PATH_DEFAULT if ML_IMPORT_OK else os.path.join("models", "ml_metrics.json")

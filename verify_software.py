@@ -2,12 +2,13 @@
 FLOODLENS — Software Freeze Verification Suite
 
 Checks:
-  1. Required CSV files exist and pass schema + area reconciliation checks.
-  2. risk_engine.py edge cases (LOW, MODERATE, HIGH, UNKNOWN safety guards).
-  3. Dry-run send_payload() contract.
-  4. Optional live HTTP checks against the virtual receiver (GET /status,
-     valid POST, and malformed-JSON POST expecting 400/422).
-  5. Secret hygiene (.secrets/ in .gitignore, optional git ls-files check).
+1. Required CSV files exist and pass schema + area reconciliation checks.
+2. risk_engine.py edge cases (LOW, MODERATE, HIGH, UNKNOWN safety guards).
+3. Offline payload validation (missing fields, bad tier, negative area,
+   NaN/Inf, out-of-range coverage, invalid/stale timestamps).
+4. Optional live HTTP checks directly against POST /api/risk (all 12 blueprint cases
+   including malformed JSON, raw NaN/Infinity bodies, and wrong endpoint 404).
+5. Secret hygiene (.secrets/ in .gitignore, optional git ls-files check).
 
 Usage:
     python verify_software.py
@@ -18,11 +19,13 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from typing import Tuple
 
 import pandas as pd
@@ -36,12 +39,12 @@ UNION_SNAPSHOT_CSV = "FLOODLENS_Shalla_Unions_Snapshots.csv"
 CORE_UNIONS = {"Shalla", "Atgaon", "Bahara", "Habibpur"}
 VERIFIED_SHALLA_KM2 = 258.676932
 
-EXPECTED_TIERS = {
-    "2025-04-06": "LOW",
-    "2024-11-13": "MODERATE",
-    "2025-06-17": "HIGH",
-    "2025-08-18": "UNKNOWN",
-    "2026-12-16": "UNKNOWN",
+EXPECTED_RESULTS = {
+    "2025-04-06": ("LOW", {"NORMAL_MONITORING"}),
+    "2024-11-13": ("MODERATE", {"INCREASE_MONITORING"}),
+    "2025-06-17": ("HIGH", {"PRIORITIZE_FIELD_ASSESSMENT"}),
+    "2025-08-18": ("UNKNOWN", {"VERIFY_PASS_QUALITY", "HOLD_NO_SIGNAL"}),
+    "2026-12-16": ("UNKNOWN", {"HOLD_NO_SIGNAL"}),
 }
 
 
@@ -65,6 +68,30 @@ class Checker:
         self.failed += 1
         suffix = f" — {detail}" if detail else ""
         print(f"[FAIL] {label}{suffix}")
+
+
+def _make_base_payload(
+    risk_level: str = "HIGH",
+    action: str = "PRIORITIZE_FIELD_ASSESSMENT",
+    water_area_km2: float = 196.89,
+    valid_coverage_pct: float = 99.5,
+    obs_date: str = "2025-06-17",
+    generated_at_utc: str | None = None,
+) -> dict:
+    ts = generated_at_utc if generated_at_utc is not None else datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return {
+        "schema_version": risk_engine.SCHEMA_VERSION,
+        "message_id": "verify01",
+        "generated_at_utc": ts,
+        "system": "FLOODLENS",
+        "location": "Shalla",
+        "obs_date": obs_date,
+        "risk_level": risk_level,
+        "water_area_km2": water_area_km2,
+        "valid_coverage_pct": valid_coverage_pct,
+        "action": action,
+        "mode": "VERIFICATION_TEST",
+    }
 
 
 def check_csvs(chk: Checker) -> pd.DataFrame | None:
@@ -133,41 +160,71 @@ def check_csvs(chk: Checker) -> pd.DataFrame | None:
     return df
 
 
-def check_risk_engine(chk: Checker, df: pd.DataFrame) -> dict | None:
+def check_risk_engine(chk: Checker, df: pd.DataFrame) -> dict[str, dict]:
     print("\n=== 2. Risk Engine Edge-Case Checks ===")
-    sample_payload = None
-    for obs_date, expected in EXPECTED_TIERS.items():
+    tier_payloads: dict[str, dict] = {}
+    for obs_date, (expected_tier, expected_actions) in EXPECTED_RESULTS.items():
         matches = df[df["obs_date"] == obs_date]
         if matches.empty:
-            chk.warn(f"Test date {obs_date} not in CSV", f"expected {expected}")
+            chk.warn(f"Test date {obs_date} not in CSV", f"expected {expected_tier}")
             continue
         row = matches.iloc[0]
         prev = risk_engine.find_previous_same_pass(df, row)
         payload = risk_engine.evaluate_observation(row, prev)
-        actual = payload.get("risk_level")
-        if actual == expected:
+        actual_tier = payload.get("risk_level")
+        actual_action = payload.get("action")
+        if actual_tier == expected_tier and actual_action in expected_actions:
             chk.ok(
-                f"{obs_date} -> {actual}",
-                f"action={payload.get('action')}, water={payload.get('water_pct_of_shalla')}%",
+                f"{obs_date} -> {actual_tier}",
+                f"action={actual_action}, water={payload.get('water_pct_of_shalla')}%",
             )
         else:
             chk.fail(
-                f"{obs_date} tier mismatch",
-                f"expected={expected}, got={actual}, reason={payload.get('reason')}",
+                f"{obs_date} mismatch",
+                f"expected=({expected_tier}, {sorted(expected_actions)}), "
+                f"got=({actual_tier}, {actual_action}), reason={payload.get('reason')}",
             )
-        if obs_date == "2025-06-17":
-            sample_payload = payload
+        tier_payloads.setdefault(expected_tier, payload)
 
-    if sample_payload is not None:
+    sample = tier_payloads.get("HIGH")
+    if sample is not None:
         res = risk_engine.send_payload(
-            sample_payload, base_url="http://127.0.0.1:8000", dry_run=True
+            sample, base_url="http://127.0.0.1:8000", dry_run=True
         )
-        if res.get("ok") and res.get("mode"):
+        if res.get("ok") and res.get("mode") == "DRY_RUN":
             chk.ok("Dry-run send_payload()", f"mode={res['mode']}, response={res['response']}")
         else:
             chk.fail("Dry-run send_payload() failed", str(res))
 
-    return sample_payload
+    return tier_payloads
+
+
+def check_payload_validation_offline(chk: Checker) -> None:
+    print("\n=== 3. Offline Payload Validation Checks ===")
+    missing_payload = _make_base_payload()
+    missing_payload.pop("valid_coverage_pct")
+
+    bad_cases = [
+        ("Missing required field", missing_payload),
+        ("Invalid risk_level", _make_base_payload(risk_level="EXTREME")),
+        ("Mismatched action for HIGH", _make_base_payload(risk_level="HIGH", action="NORMAL_MONITORING")),
+        ("Negative water_area_km2", _make_base_payload(water_area_km2=-5.0)),
+        ("NaN water_area_km2", _make_base_payload(water_area_km2=float("nan"))),
+        ("Infinity water_area_km2", _make_base_payload(water_area_km2=float("inf"))),
+        ("-Infinity water_area_km2", _make_base_payload(water_area_km2=float("-inf"))),
+        ("Coverage > 100%", _make_base_payload(valid_coverage_pct=105.0)),
+        ("Coverage < 0%", _make_base_payload(valid_coverage_pct=-1.0)),
+        ("Invalid obs_date", _make_base_payload(obs_date="2025-13-45")),
+        ("Invalid generated_at_utc", _make_base_payload(generated_at_utc="not-a-timestamp")),
+        ("Stale generated_at_utc", _make_base_payload(generated_at_utc="2020-01-01T00:00:00+00:00")),
+    ]
+
+    for label, bad in bad_cases:
+        ok, errs = risk_engine.validate_payload(bad)
+        if not ok:
+            chk.ok(f"Rejected offline: {label}", errs[0])
+        else:
+            chk.fail(f"Should have rejected offline: {label}")
 
 
 def _post_raw_json(url: str, raw_body: bytes) -> Tuple[int, str]:
@@ -179,55 +236,85 @@ def _post_raw_json(url: str, raw_body: bytes) -> Tuple[int, str]:
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace")[:200]
+            return resp.status, resp.read().decode("utf-8", errors="replace")[:240]
     except urllib.error.HTTPError as err:
-        return err.code, err.read().decode("utf-8", errors="replace")[:200]
+        return err.code, err.read().decode("utf-8", errors="replace")[:240]
 
 
-def check_live_receiver(chk: Checker, base_url: str, payload: dict | None) -> None:
-    print(f"\n=== 3. Live Virtual Receiver Checks ({base_url}) ===")
+def check_live_receiver(chk: Checker, base_url: str, tier_payloads: dict[str, dict]) -> None:
+    print(f"\n=== 4. Live Receiver Checks ({base_url}/api/risk) ===")
     ok, msg = risk_engine.check_receiver_status(base_url)
     if not ok:
         chk.fail("Receiver GET /status unreachable", msg)
         return
     chk.ok("Receiver GET /status online", str(msg))
 
-    if payload is not None:
-        res = risk_engine.send_payload(payload, base_url=base_url, dry_run=False)
-        if res.get("ok"):
-            chk.ok("Valid POST payload accepted", str(res.get("response")))
-        else:
-            chk.fail("Valid POST payload rejected", str(res))
-
-    # Send malformed JSON to common receiver endpoints and verify 400/422 rejection
     clean_base = base_url.rstrip("/")
-    bad_endpoints = [f"{clean_base}/alert", f"{clean_base}/update"]
-    bad_checked = False
-    for ep in bad_endpoints:
-        try:
-            code, body = _post_raw_json(ep, b"{not valid json")
-            if code == 404:
-                continue
-            bad_checked = True
-            if code in (400, 422):
-                chk.ok(f"Malformed JSON rejected at {ep}", f"HTTP {code}")
-            else:
-                chk.fail(
-                    f"Unexpected status for malformed JSON at {ep}",
-                    f"HTTP {code}: {body}",
-                )
-            break
-        except Exception as err:
-            chk.warn(f"Could not test malformed JSON at {ep}", str(err))
-    if not bad_checked:
-        chk.warn(
-            "Malformed JSON check skipped",
-            "Neither /alert nor /update responded with non-404 status; check endpoint path in receiver file.",
-        )
+    risk_url = f"{clean_base}/api/risk"
+
+    # Cases 1-4: Valid LOW, MODERATE, HIGH, UNKNOWN payloads
+    for tier in ("LOW", "MODERATE", "HIGH", "UNKNOWN"):
+        payload = tier_payloads.get(tier)
+        if payload is None:
+            chk.warn(f"Live valid {tier} skipped", "no CSV anchor payload found")
+            continue
+        res = risk_engine.send_payload(payload, base_url=base_url, dry_run=False)
+        if res.get("ok") and res.get("status_code") == 200:
+            chk.ok(f"Live valid {tier} accepted", str(res.get("response")))
+        else:
+            chk.fail(f"Live valid {tier} rejected", str(res))
+
+    # Cases 5-11: Invalid payloads sent directly to POST /api/risk
+    missing = _make_base_payload()
+    missing.pop("valid_coverage_pct")
+
+    ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    raw_reject_cases = [
+        ("Missing required field", json.dumps(missing).encode("utf-8")),
+        ("Malformed JSON", b"{not valid json"),
+        ("Invalid risk tier", json.dumps(_make_base_payload(risk_level="EXTREME")).encode("utf-8")),
+        ("Negative water_area_km2", json.dumps(_make_base_payload(water_area_km2=-3.5)).encode("utf-8")),
+        (
+            "Raw JSON NaN",
+            (
+                f'{{"system":"FLOODLENS","location":"Shalla","obs_date":"2025-06-17",'
+                f'"risk_level":"HIGH","water_area_km2":NaN,"valid_coverage_pct":99.0,'
+                f'"action":"PRIORITIZE_FIELD_ASSESSMENT","generated_at_utc":"{ts}"}}'
+            ).encode("utf-8"),
+        ),
+        (
+            "Raw JSON Infinity",
+            (
+                f'{{"system":"FLOODLENS","location":"Shalla","obs_date":"2025-06-17",'
+                f'"risk_level":"HIGH","water_area_km2":Infinity,"valid_coverage_pct":99.0,'
+                f'"action":"PRIORITIZE_FIELD_ASSESSMENT","generated_at_utc":"{ts}"}}'
+            ).encode("utf-8"),
+        ),
+        ("Coverage > 100%", json.dumps(_make_base_payload(valid_coverage_pct=105.0)).encode("utf-8")),
+        ("Coverage < 0%", json.dumps(_make_base_payload(valid_coverage_pct=-2.0)).encode("utf-8")),
+        ("Invalid obs_date", json.dumps(_make_base_payload(obs_date="2025-13-45")).encode("utf-8")),
+        ("Invalid timestamp", json.dumps(_make_base_payload(generated_at_utc="not-a-timestamp")).encode("utf-8")),
+        ("Stale timestamp", json.dumps(_make_base_payload(generated_at_utc="2020-01-01T00:00:00+00:00")).encode("utf-8")),
+    ]
+
+    for label, raw in raw_reject_cases:
+        code, body = _post_raw_json(risk_url, raw)
+        if code in (400, 422):
+            chk.ok(f"Live /api/risk rejected: {label}", f"HTTP {code}")
+        else:
+            chk.fail(f"Live /api/risk failed to reject: {label}", f"HTTP {code}: {body}")
+
+    # Case 12: Wrong endpoint must return 404
+    bad_url = f"{clean_base}/wrong-endpoint"
+    code, body = _post_raw_json(bad_url, json.dumps(_make_base_payload()).encode("utf-8"))
+    if code == 404:
+        chk.ok("Incorrect endpoint returned HTTP 404", bad_url)
+    else:
+        chk.fail("Incorrect endpoint did not return HTTP 404", f"HTTP {code}: {body}")
 
 
 def check_secret_hygiene(chk: Checker) -> None:
-    print("\n=== 4. Secret & Git Hygiene Checks ===")
+    print("\n=== 5. Secret & Git Hygiene Checks ===")
     if os.path.exists(".gitignore"):
         with open(".gitignore", "r", encoding="utf-8") as fh:
             content = fh.read()
@@ -271,9 +358,10 @@ def main() -> None:
 
     chk = Checker()
     df = check_csvs(chk)
-    sample_payload = check_risk_engine(chk, df) if df is not None else None
+    tier_payloads = check_risk_engine(chk, df) if df is not None else {}
+    check_payload_validation_offline(chk)
     if args.receiver_url:
-        check_live_receiver(chk, args.receiver_url, sample_payload)
+        check_live_receiver(chk, args.receiver_url, tier_payloads)
     check_secret_hygiene(chk)
 
     print(
