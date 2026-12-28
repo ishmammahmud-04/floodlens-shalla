@@ -411,7 +411,7 @@ elif page == "3. Change Detection & Confidence":
         pers_dry = float(cdf["persistent_non_water_km2"])
         pers_water = float(cdf["persistent_water_km2"])
         receding = float(cdf["receding_water_km2"])
-        uncomp = float(cdf["uncomparable_masked_or_missing_km2"])
+        uncomp = float(cdf.get("uncomparable_masked_or_missing_km2", cdf.get("uncomparable_masked_km2", 0.0)))
         net_chg = float(cdf["net_water_change_km2"])
         nw_high = float(cdf["new_water_high_conf_open_km2"])
         nw_veg = float(cdf["new_water_confirmed_inund_veg_km2"])
