@@ -1,0 +1,28 @@
+# Credentials & secrets (NEVER commit)
+.secrets/
+*gee-key*.json
+*service-account*.json
+.env
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local logs & temp GIS downloads
+auto_sync_log.jsonl
+*.zip
+*.shp
+*.shx
+*.dbf
+*.prj
+*.topojson
+geoBoundaries-BGD-ADM4*
+bgd_admin*
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.vscode/

@@ -1,0 +1,5 @@
+earthengine-api==1.7.57
+pandas==3.1.2
+plotly==7.3.0
+requests==2.33.1
+streamlit==1.69.0
