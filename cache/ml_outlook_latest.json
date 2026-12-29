@@ -1,6 +1,6 @@
 {
-  "generated_utc": "2026-12-28T06:35:47Z",
-  "model_version": "floodlens-rf-v2.0",
+  "generated_utc": "2026-12-29T14:47:10Z",
+  "model_version": "floodlens-rf-v2.1",
   "last_clean_satellite": {
     "obs_date": "2026-12-25",
     "water_pct": 12.71,
@@ -26,53 +26,55 @@
     "note": "All data sources online."
   },
   "holdout_metrics": {
-    "ml_mae_pct_points": 6.94,
+    "ml_mae_pct_points": 7.2,
     "persistence_mae_pct_points": 6.28,
-    "ml_r2": 0.7382,
+    "ml_r2": 0.7224,
     "persistence_r2": 0.7295,
-    "tier_accuracy_pct": 80.0,
-    "high_flood_roc_auc": 0.906,
+    "tier_accuracy_pct": 78.82,
+    "persistence_tier_accuracy_pct": 83.53,
+    "high_flood_roc_auc": 0.8996,
+    "persistence_high_flood_roc_auc": 0.922,
     "beats_persistence_mae": false
   },
   "top_features": [
     {
-      "feature": "discharge_7d_avg_m3s",
-      "label": "7-Day Avg River Discharge (m\u00b3/s)",
-      "importance": 0.6487
+      "feature": "discharge_3d_avg_m3s",
+      "label": "Prior 3-Day Avg Discharge (m\u00b3/s)",
+      "importance": 0.4301
     },
     {
-      "feature": "discharge_3d_avg_m3s",
-      "label": "3-Day Avg River Discharge (m\u00b3/s)",
-      "importance": 0.1442
+      "feature": "discharge_7d_avg_m3s",
+      "label": "Prior 7-Day Avg Discharge (m\u00b3/s)",
+      "importance": 0.357
     },
     {
       "feature": "prev_water_pct",
       "label": "Last Clean Sentinel-1 Water (%)",
-      "importance": 0.0503
+      "importance": 0.0542
+    },
+    {
+      "feature": "river_discharge_m3s",
+      "label": "Prior-Day GloFAS Discharge (m\u00b3/s)",
+      "importance": 0.0441
     },
     {
       "feature": "sin_doy",
       "label": "Seasonality (sin day-of-year)",
-      "importance": 0.0444
-    },
-    {
-      "feature": "river_discharge_m3s",
-      "label": "GloFAS River Discharge (m\u00b3/s)",
-      "importance": 0.0357
+      "importance": 0.043
     }
   ],
   "horizons": {
     "24h": {
-      "predicted_water_pct": 11.9,
-      "uncertainty_std_pct": 1.68,
-      "interval_p10_pct": 9.95,
-      "interval_p90_pct": 14.28,
+      "predicted_water_pct": 11.96,
+      "uncertainty_std_pct": 1.74,
+      "interval_p10_pct": 9.94,
+      "interval_p90_pct": 14.26,
       "prob_high_flood_pct": 0.0,
       "prob_high_uncertainty_pct": 0.0,
       "prob_mod_or_high_pct": 0.0,
       "estimated_risk_tier": "LOW",
       "recommended_action": "NORMAL_MONITORING",
-      "confidence_score": 0.91,
+      "confidence_score": 0.907,
       "confidence_tier": "HIGH",
       "imputed_features": [],
       "target_date": "2026-12-29",
@@ -80,20 +82,21 @@
         "forecast_rainfall_mm": 0.0,
         "rain_7d_mm": 0.0,
         "forecast_discharge_m3s": 0.58,
-        "days_since_last_satellite": 4
+        "days_since_last_satellite": 4,
+        "days_since_prev_state": 4
       }
     },
     "48h": {
-      "predicted_water_pct": 11.93,
-      "uncertainty_std_pct": 1.63,
-      "interval_p10_pct": 10.08,
-      "interval_p90_pct": 14.39,
+      "predicted_water_pct": 11.92,
+      "uncertainty_std_pct": 1.75,
+      "interval_p10_pct": 9.93,
+      "interval_p90_pct": 14.24,
       "prob_high_flood_pct": 0.0,
       "prob_high_uncertainty_pct": 0.0,
       "prob_mod_or_high_pct": 0.0,
       "estimated_risk_tier": "LOW",
       "recommended_action": "NORMAL_MONITORING",
-      "confidence_score": 0.852,
+      "confidence_score": 0.848,
       "confidence_tier": "HIGH",
       "imputed_features": [],
       "target_date": "2026-12-30",
@@ -101,20 +104,21 @@
         "forecast_rainfall_mm": 0.0,
         "rain_7d_mm": 0.0,
         "forecast_discharge_m3s": 0.56,
-        "days_since_last_satellite": 5
+        "days_since_last_satellite": 5,
+        "days_since_prev_state": 1
       }
     },
     "72h": {
-      "predicted_water_pct": 11.51,
-      "uncertainty_std_pct": 1.39,
-      "interval_p10_pct": 10.04,
-      "interval_p90_pct": 13.38,
+      "predicted_water_pct": 11.48,
+      "uncertainty_std_pct": 1.48,
+      "interval_p10_pct": 9.92,
+      "interval_p90_pct": 13.44,
       "prob_high_flood_pct": 0.0,
       "prob_high_uncertainty_pct": 0.0,
       "prob_mod_or_high_pct": 0.0,
       "estimated_risk_tier": "LOW",
       "recommended_action": "NORMAL_MONITORING",
-      "confidence_score": 0.804,
+      "confidence_score": 0.801,
       "confidence_tier": "HIGH",
       "imputed_features": [],
       "target_date": "2026-12-31",
@@ -122,9 +126,10 @@
         "forecast_rainfall_mm": 0.0,
         "rain_7d_mm": 0.0,
         "forecast_discharge_m3s": 0.56,
-        "days_since_last_satellite": 6
+        "days_since_last_satellite": 6,
+        "days_since_prev_state": 1
       }
     }
   },
-  "caveat": "ML-based 24\u201372h High-Inundation Risk Outlook trained on 2024\u20132026 Sentinel-1 + Open-Meteo ERA5 rainfall + GloFAS 5 km river discharge proxy. Benchmarked honestly against naive satellite persistence; not an official hydrological gauge forecast."
+  "caveat": "Experimental water-extent estimate trained on 2024\u20132026 Sentinel-1 + strictly lagged (t-1 day) Open-Meteo ERA5 rainfall and GloFAS 5 km river discharge proxy. Single model rolled forward recursively (+24h/+48h/+72h) \u2014 not separately horizon-trained or validated. Benchmarked honestly against naive satellite persistence; never used to trigger physical hardware alerts."
 }

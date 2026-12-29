@@ -1127,15 +1127,24 @@ def _render_cloud_ai_tab() -> None:
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("2026 Holdout MAE (RF)", f"{hm.get('ml_mae_pct_points', 'N/A')} pp")
-        m1.caption(
-            f"Persistence baseline: {hm.get('persistence_mae_pct_points', 'N/A')} pp "
-            "(RF does not outperform persistence in MAE)"
-        )
-        m2.metric("2026 Holdout R²", f"{hm.get('ml_r2', 'N/A')}")
-        m2.caption(f"vs Persistence: {hm.get('persistence_r2', 'N/A')}")
-        m3.metric("Tier Accuracy (2026)", f"{hm.get('tier_accuracy_pct', 'N/A')}%")
-        m4.metric("HIGH-Tier ROC-AUC", f"{hm.get('high_flood_roc_auc', 'N/A')}")
+        m1.caption(f"Persistence: {hm.get('persistence_mae_pct_points', 'N/A')} pp")
 
+        m2.metric("2026 Holdout R² (RF)", f"{hm.get('ml_r2', 'N/A')}")
+        m2.caption(f"Persistence: {hm.get('persistence_r2', 'N/A')}")
+
+        m3.metric("Tier Accuracy (RF)", f"{hm.get('tier_accuracy_pct', 'N/A')}%")
+        m3.caption(f"Persistence: {hm.get('persistence_tier_accuracy_pct', 'N/A')}%")
+
+        m4.metric("HIGH ROC-AUC (RF)", f"{hm.get('high_flood_roc_auc', 'N/A')}")
+        m4.caption(f"Persistence: {hm.get('persistence_high_flood_roc_auc', 'N/A')}")
+
+        st.info(
+            "On the 2026 holdout (n = 85) with strictly lagged (t-1 day) weather drivers, "
+            "the persistence baseline outperforms the Random Forest across all 4 metrics. "
+            "Accordingly, this model is retained strictly as an experimental benchmark "
+            "(single model rolled forward recursively — not separately horizon-trained) "
+            "and never drives ESP32 hardware alerts."
+        )
         horizons = outlook.get("horizons", {})
         if horizons:
             cols = st.columns(3)

@@ -1,6 +1,6 @@
 {
-  "trained_utc": "2026-12-28T06:35:47Z",
-  "model_version": "floodlens-rf-v2.0",
+  "trained_utc": "2026-12-29T14:47:09Z",
+  "model_version": "floodlens-rf-v2.1",
   "split_description": "Temporal split: train < 2026 (153 rows) vs test >= 2026 (85 rows)",
   "total_clean_samples": 238,
   "train_samples": 153,
@@ -10,75 +10,77 @@
     "2026-12-23"
   ],
   "holdout_metrics": {
-    "ml_mae_pct_points": 6.94,
+    "ml_mae_pct_points": 7.2,
     "persistence_mae_pct_points": 6.28,
-    "ml_r2": 0.7382,
+    "ml_r2": 0.7224,
     "persistence_r2": 0.7295,
-    "tier_accuracy_pct": 80.0,
-    "high_flood_roc_auc": 0.906,
+    "tier_accuracy_pct": 78.82,
+    "persistence_tier_accuracy_pct": 83.53,
+    "high_flood_roc_auc": 0.8996,
+    "persistence_high_flood_roc_auc": 0.922,
     "beats_persistence_mae": false
   },
   "feature_importances": [
     {
-      "feature": "discharge_7d_avg_m3s",
-      "label": "7-Day Avg River Discharge (m\u00b3/s)",
-      "importance": 0.6487
+      "feature": "discharge_3d_avg_m3s",
+      "label": "Prior 3-Day Avg Discharge (m\u00b3/s)",
+      "importance": 0.4301
     },
     {
-      "feature": "discharge_3d_avg_m3s",
-      "label": "3-Day Avg River Discharge (m\u00b3/s)",
-      "importance": 0.1442
+      "feature": "discharge_7d_avg_m3s",
+      "label": "Prior 7-Day Avg Discharge (m\u00b3/s)",
+      "importance": 0.357
     },
     {
       "feature": "prev_water_pct",
       "label": "Last Clean Sentinel-1 Water (%)",
-      "importance": 0.0503
+      "importance": 0.0542
+    },
+    {
+      "feature": "river_discharge_m3s",
+      "label": "Prior-Day GloFAS Discharge (m\u00b3/s)",
+      "importance": 0.0441
     },
     {
       "feature": "sin_doy",
       "label": "Seasonality (sin day-of-year)",
-      "importance": 0.0444
-    },
-    {
-      "feature": "river_discharge_m3s",
-      "label": "GloFAS River Discharge (m\u00b3/s)",
-      "importance": 0.0357
-    },
-    {
-      "feature": "rain_3d_mm",
-      "label": "3-Day Cumulative Rainfall (mm)",
-      "importance": 0.0285
-    },
-    {
-      "feature": "rain_14d_mm",
-      "label": "14-Day Cumulative Rainfall (mm)",
-      "importance": 0.0145
+      "importance": 0.043
     },
     {
       "feature": "cos_doy",
       "label": "Seasonality (cos day-of-year)",
-      "importance": 0.0123
+      "importance": 0.0194
     },
     {
-      "feature": "discharge_change_3d_m3s",
-      "label": "3-Day Discharge Trend (m\u00b3/s)",
-      "importance": 0.0065
+      "feature": "rain_14d_mm",
+      "label": "Prior 14-Day Cumulative Rainfall (mm)",
+      "importance": 0.0134
     },
     {
       "feature": "rainfall_mm",
-      "label": "Daily Rainfall (mm)",
-      "importance": 0.0055
+      "label": "Prior-Day Rainfall (mm)",
+      "importance": 0.0119
+    },
+    {
+      "feature": "rain_3d_mm",
+      "label": "Prior 3-Day Cumulative Rainfall (mm)",
+      "importance": 0.0092
     },
     {
       "feature": "rain_7d_mm",
-      "label": "7-Day Cumulative Rainfall (mm)",
-      "importance": 0.0051
+      "label": "Prior 7-Day Cumulative Rainfall (mm)",
+      "importance": 0.0083
+    },
+    {
+      "feature": "discharge_change_3d_m3s",
+      "label": "Prior 3-Day Discharge Trend (m\u00b3/s)",
+      "importance": 0.005
     },
     {
       "feature": "days_since_prev_pass",
-      "label": "Days Since Last Satellite Pass",
-      "importance": 0.0042
+      "label": "Days Since Previous State",
+      "importance": 0.0043
     }
   ],
-  "scientific_note": "ML-based 24\u201372h High-Inundation Risk Outlook trained on 2024\u20132026 Sentinel-1 + Open-Meteo ERA5 rainfall + GloFAS 5 km river discharge proxy. Benchmarked honestly against naive satellite persistence; not an official hydrological gauge forecast."
+  "scientific_note": "Experimental water-extent estimate trained on 2024\u20132026 Sentinel-1 + strictly lagged (t-1 day) Open-Meteo ERA5 rainfall and GloFAS 5 km river discharge proxy. Single model rolled forward recursively (+24h/+48h/+72h) \u2014 not separately horizon-trained or validated. Benchmarked honestly against naive satellite persistence; never used to trigger physical hardware alerts."
 }

@@ -1,21 +1,25 @@
 """
-FLOODLENS v2 — Cloud AI Experimental Water-Extent Outlook & Uncertainty Engine (24h / 48h / 72h)
+FLOODLENS v2 — Cloud AI Experimental Water-Extent Estimate (24h / 48h / 72h Rollout)
 
 Trains a leakage-aware scikit-learn Random Forest ensemble aligning:
-  - Target: Historical Sentinel-1 mapped water % of Shalla Upazila
+- Target: Historical Sentinel-1 mapped water % of Shalla Upazila
             (FLOODLENS_Shalla_Historical_Water_Extent_2024_2026.csv)
-  - Drivers: Open-Meteo ERA5 rainfall + GloFAS modeled river discharge (m³/s)
-             (FLOODLENS_Shalla_Hydromet_Archive.csv) + cyclical seasonality +
-             lagged previous clean Sentinel-1 observation.
+- Drivers: Strictly lagged (t-1 day) Open-Meteo ERA5 rainfall + GloFAS modeled
+             river discharge (m³/s) (FLOODLENS_Shalla_Hydromet_Archive.csv) +
+             cyclical seasonality + lagged previous clean Sentinel-1 observation.
 
 Scientific Guardrails:
-  1. Strict temporal split: Train on 2024–2025, evaluate on 2026 (zero future leakage).
-  2. Excludes unusable (<80% coverage) and variable-pass monsoon under-detection
+1. Strict temporal split: Train on 2024–2025, evaluate on 2026 (zero future leakage).
+2. Strict hydromet lag: Hydromet features are shifted by 1 day so same-day realized
+     rainfall/discharge are never leaked into the target observation.
+3. Excludes unusable (<80% coverage) and variable-pass monsoon under-detection
      artifacts from training targets so radar glitches do not corrupt the model.
-  3. Benchmarks against a naive persistence baseline (predicting last known water %).
-  4. Quantifies real epistemic uncertainty using the spread across all 200 decision
-     trees (10th–90th percentile interval + std dev) combined with multi-source
-     data health confidence and satellite pass staleness.
+4. Benchmarks honestly against a naive persistence baseline across MAE, R²,
+     tier accuracy, and HIGH-water ROC-AUC.
+5. Quantifies ensemble spread across all 200 decision trees (10th–90th percentile
+     interval + std dev) combined with data availability and satellite staleness.
+6. Note: Single model rolled forward recursively — NOT separately horizon-trained
+     or validated at +24h / +48h / +72h lead times.
 
 Usage:
     python ml_outlook.py --train
@@ -48,6 +52,17 @@ MODEL_PATH_DEFAULT = os.path.join(MODEL_DIR, "floodlens_ml_v2.joblib")
 METRICS_PATH_DEFAULT = os.path.join(MODEL_DIR, "ml_metrics.json")
 OUTLOOK_JSON_DEFAULT = os.path.join("cache", "ml_outlook_latest.json")
 
+HYDROMET_FEATURE_COLS = [
+    "rainfall_mm",
+    "rain_3d_mm",
+    "rain_7d_mm",
+    "rain_14d_mm",
+    "river_discharge_m3s",
+    "discharge_3d_avg_m3s",
+    "discharge_7d_avg_m3s",
+    "discharge_change_3d_m3s",
+]
+
 FEATURE_COLS = [
     "rainfall_mm",
     "rain_3d_mm",
@@ -64,18 +79,18 @@ FEATURE_COLS = [
 ]
 
 FEATURE_LABELS = {
-    "rainfall_mm": "Daily Rainfall (mm)",
-    "rain_3d_mm": "3-Day Cumulative Rainfall (mm)",
-    "rain_7d_mm": "7-Day Cumulative Rainfall (mm)",
-    "rain_14d_mm": "14-Day Cumulative Rainfall (mm)",
-    "river_discharge_m3s": "GloFAS River Discharge (m³/s)",
-    "discharge_3d_avg_m3s": "3-Day Avg River Discharge (m³/s)",
-    "discharge_7d_avg_m3s": "7-Day Avg River Discharge (m³/s)",
-    "discharge_change_3d_m3s": "3-Day Discharge Trend (m³/s)",
+    "rainfall_mm": "Prior-Day Rainfall (mm)",
+    "rain_3d_mm": "Prior 3-Day Cumulative Rainfall (mm)",
+    "rain_7d_mm": "Prior 7-Day Cumulative Rainfall (mm)",
+    "rain_14d_mm": "Prior 14-Day Cumulative Rainfall (mm)",
+    "river_discharge_m3s": "Prior-Day GloFAS Discharge (m³/s)",
+    "discharge_3d_avg_m3s": "Prior 3-Day Avg Discharge (m³/s)",
+    "discharge_7d_avg_m3s": "Prior 7-Day Avg Discharge (m³/s)",
+    "discharge_change_3d_m3s": "Prior 3-Day Discharge Trend (m³/s)",
     "sin_doy": "Seasonality (sin day-of-year)",
     "cos_doy": "Seasonality (cos day-of-year)",
     "prev_water_pct": "Last Clean Sentinel-1 Water (%)",
-    "days_since_prev_pass": "Days Since Last Satellite Pass",
+    "days_since_prev_pass": "Days Since Previous State",
 }
 
 
@@ -98,7 +113,7 @@ def build_training_dataset(
     hist_csv: str = HIST_CSV_DEFAULT,
     hydromet_csv: str = HYDROMET_CSV_DEFAULT,
 ) -> pd.DataFrame:
-    """Align clean Sentinel-1 observations with historical rainfall & GloFAS discharge."""
+    """Align clean Sentinel-1 observations with strictly lagged (t-1 day) hydromet drivers."""
     if not os.path.exists(hist_csv):
         raise FileNotFoundError(f"Missing Sentinel-1 historical CSV: {hist_csv}")
     if not os.path.exists(hydromet_csv):
@@ -134,8 +149,13 @@ def build_training_dataset(
     s1_clean["prev_water_pct"] = s1_clean["water_pct"].shift(1)
     s1_clean["days_since_prev_pass"] = (s1_clean["dt"] - s1_clean["dt"].shift(1)).dt.days
 
+    # Strictly lag hydromet features by 1 day so same-day weather is never leaked
     hydro = pd.read_csv(hydromet_csv)
     hydro["obs_date"] = hydro["obs_date"].astype(str)
+    hydro = hydro.sort_values("obs_date").reset_index(drop=True)
+    for col in HYDROMET_FEATURE_COLS:
+        if col in hydro.columns:
+            hydro[col] = hydro[col].shift(1)
 
     merged = pd.merge(s1_clean, hydro, on="obs_date", how="inner")
     trig = merged["obs_date"].apply(_doy_trig)
@@ -185,7 +205,7 @@ def train_and_evaluate(
     rf_reg_eval.fit(X_train, y_train_reg)
     y_pred_test = np.clip(rf_reg_eval.predict(X_test), 0.0, 100.0)
 
-    # Naive persistence benchmark: predict previous clean Sentinel-1 water %
+    # Naive persistence benchmark: repeat previous clean Sentinel-1 water %
     y_persist_test = test_df["prev_water_pct"].values
 
     mae_ml = float(mean_absolute_error(y_test_reg, y_pred_test))
@@ -194,8 +214,10 @@ def train_and_evaluate(
     r2_persist = float(r2_score(y_test_reg, y_persist_test))
 
     pred_tiers = [_tier_from_water_pct(v)[0] for v in y_pred_test]
+    persist_tiers = [_tier_from_water_pct(v)[0] for v in y_persist_test]
     true_tiers = [_tier_from_water_pct(v)[0] for v in y_test_reg]
-    tier_acc = float(np.mean([p == t for p, t in zip(pred_tiers, true_tiers)]))
+    tier_acc_ml = float(np.mean([p == t for p, t in zip(pred_tiers, true_tiers)]))
+    tier_acc_persist = float(np.mean([p == t for p, t in zip(persist_tiers, true_tiers)]))
 
     rf_high_eval = RandomForestClassifier(
         n_estimators=200, max_depth=8, min_samples_leaf=3, class_weight="balanced", random_state=42, n_jobs=-1
@@ -203,9 +225,12 @@ def train_and_evaluate(
     rf_high_eval.fit(X_train, y_train_high)
     if len(np.unique(y_test_high)) == 2:
         p_high_test = rf_high_eval.predict_proba(X_test)[:, 1]
-        auc_high = round(float(roc_auc_score(y_test_high, p_high_test)), 4)
+        auc_high_ml = round(float(roc_auc_score(y_test_high, p_high_test)), 4)
+        # Continuous persistence score for fair ROC-AUC comparison
+        auc_high_persist = round(float(roc_auc_score(y_test_high, y_persist_test)), 4)
     else:
-        auc_high = None
+        auc_high_ml = None
+        auc_high_persist = None
 
     # 2. Final deployment models trained on all clean historical rows (after honest holdout scoring)
     X_all = df[FEATURE_COLS].values
@@ -243,7 +268,7 @@ def train_and_evaluate(
 
     metrics = {
         "trained_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "model_version": "floodlens-rf-v2.0",
+        "model_version": "floodlens-rf-v2.1",
         "split_description": split_desc,
         "total_clean_samples": int(len(df)),
         "train_samples": int(len(train_df)),
@@ -254,15 +279,18 @@ def train_and_evaluate(
             "persistence_mae_pct_points": round(mae_persist, 2),
             "ml_r2": round(r2_ml, 4),
             "persistence_r2": round(r2_persist, 4),
-            "tier_accuracy_pct": round(tier_acc * 100.0, 2),
-            "high_flood_roc_auc": auc_high,
+            "tier_accuracy_pct": round(tier_acc_ml * 100.0, 2),
+            "persistence_tier_accuracy_pct": round(tier_acc_persist * 100.0, 2),
+            "high_flood_roc_auc": auc_high_ml,
+            "persistence_high_flood_roc_auc": auc_high_persist,
             "beats_persistence_mae": bool(mae_ml < mae_persist),
         },
         "feature_importances": importances,
         "scientific_note": (
-            "ML-based 24–72h High-Inundation Risk Outlook trained on 2024–2026 Sentinel-1 + "
-            "Open-Meteo ERA5 rainfall + GloFAS 5 km river discharge proxy. "
-            "Benchmarked honestly against naive satellite persistence; not an official hydrological gauge forecast."
+            "Experimental water-extent estimate trained on 2024–2026 Sentinel-1 + strictly lagged (t-1 day) "
+            "Open-Meteo ERA5 rainfall and GloFAS 5 km river discharge proxy. Single model rolled forward "
+            "recursively (+24h/+48h/+72h) — not separately horizon-trained or validated. Benchmarked "
+            "honestly against naive satellite persistence; never used to trigger physical hardware alerts."
         ),
     }
 
@@ -287,8 +315,9 @@ def _predict_single_horizon(
     feature_dict: dict[str, float],
     data_health_conf: float,
     horizon_idx: int,
+    days_since_real_satellite: float,
 ) -> dict[str, Any]:
-    """Run all 200 trees for a single horizon and compute mean, p10–p90 interval, and confidence."""
+    """Run all 200 trees for a single horizon and compute mean, p10–p90 spread, and availability score."""
     cols = bundle["feature_cols"]
     medians = bundle["feature_medians"]
     imputed_cols: list[str] = []
@@ -330,8 +359,7 @@ def _predict_single_horizon(
         prob_mod_plus = 100.0 if mean_water >= 25.0 else 0.0
 
     ensemble_agreement = max(0.35, 1.0 - min(std_water / 25.0, 0.50))
-    days_stale = float(feature_dict.get("days_since_prev_pass", 0.0) or 0.0)
-    staleness_factor = max(0.65, 1.0 - max(0.0, days_stale - 3.0) * 0.025)
+    staleness_factor = max(0.65, 1.0 - max(0.0, days_since_real_satellite - 3.0) * 0.025)
     horizon_factor = max(0.80, 1.0 - horizon_idx * 0.04)
     impute_penalty = max(0.60, 1.0 - 0.08 * len(imputed_cols))
 
@@ -371,7 +399,7 @@ def predict_horizons(
     out_json: str = OUTLOOK_JSON_DEFAULT,
     override_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate +24h, +48h, +72h Experimental Water-Extent Outlook outlook with uncertainty bands."""
+    """Generate +24h, +48h, +72h experimental rollout with consistent step-gap tracking."""
     if not os.path.exists(model_path):
         raise FileNotFoundError(
             f"Trained model not found at {model_path}. Run `python ml_outlook.py --train` first."
@@ -410,7 +438,8 @@ def predict_horizons(
     daily_table = snap.get("daily_table", [])
     daily_by_date = {str(r.get("obs_date")): r for r in daily_table if r.get("obs_date")}
 
-    last_dt = pd.to_datetime(last_clean["obs_date"])
+    last_real_dt = pd.to_datetime(last_clean["obs_date"])
+    prev_state_dt = last_real_dt
     prev_water = last_clean["water_pct"]
     out_horizons: dict[str, Any] = {}
 
@@ -419,9 +448,13 @@ def predict_horizons(
         if not h_in:
             continue
         t_date = str(h_in["target_date"])
+        t_dt = pd.to_datetime(t_date)
         d_row = daily_by_date.get(t_date, {})
         sin_doy, cos_doy = _doy_trig(t_date)
-        days_gap = max(1, int((pd.to_datetime(t_date) - last_dt).days))
+
+        # Matched step gap: matches the timestamp of prev_water (real pass at 24h, prior prediction at 48h/72h)
+        days_since_prev_state = max(1, int((t_dt - prev_state_dt).days))
+        days_since_real_sat = max(1, int((t_dt - last_real_dt).days))
 
         feat = {
             "rainfall_mm": d_row.get("rainfall_mm", h_in.get("forecast_rainfall_mm")),
@@ -435,18 +468,28 @@ def predict_horizons(
             "sin_doy": sin_doy,
             "cos_doy": cos_doy,
             "prev_water_pct": prev_water,
-            "days_since_prev_pass": days_gap,
+            "days_since_prev_pass": days_since_prev_state,
         }
-        pred = _predict_single_horizon(bundle, feat, data_health_conf=dh_conf, horizon_idx=h_idx)
+        pred = _predict_single_horizon(
+            bundle,
+            feat,
+            data_health_conf=dh_conf,
+            horizon_idx=h_idx,
+            days_since_real_satellite=days_since_real_sat,
+        )
         pred["target_date"] = t_date
         pred["drivers"] = {
             "forecast_rainfall_mm": feat["rainfall_mm"],
             "rain_7d_mm": feat["rain_7d_mm"],
             "forecast_discharge_m3s": feat["river_discharge_m3s"],
-            "days_since_last_satellite": days_gap,
+            "days_since_last_satellite": days_since_real_sat,
+            "days_since_prev_state": days_since_prev_state,
         }
         out_horizons[label] = pred
+
+        # Advance BOTH state value and state timestamp together
         prev_water = pred["predicted_water_pct"]
+        prev_state_dt = t_dt
 
     result = {
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -467,9 +510,9 @@ def predict_horizons(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="FLOODLENS v2 ML Experimental Water-Extent Outlook & Uncertainty Engine.")
+    parser = argparse.ArgumentParser(description="FLOODLENS v2 Experimental Water-Extent Estimate.")
     parser.add_argument("--train", action="store_true", help="Train and evaluate the Random Forest models.")
-    parser.add_argument("--predict", action="store_true", help="Generate +24h/+48h/+72h outlook JSON.")
+    parser.add_argument("--predict", action="store_true", help="Generate +24h/+48h/+72h experimental rollout JSON.")
     parser.add_argument("--hist-csv", default=HIST_CSV_DEFAULT)
     parser.add_argument("--hydromet-csv", default=HYDROMET_CSV_DEFAULT)
     parser.add_argument("--snapshot-json", default=SNAPSHOT_JSON_DEFAULT)
@@ -485,12 +528,16 @@ def main() -> None:
         print(f"\n=== ML Model Trained ({m['model_version']}) ===")
         print(f"Split: {m['split_description']} | Clean range: {m['date_range'][0]} .. {m['date_range'][1]}")
         print(
-            f"Holdout MAE: ML={hm['ml_mae_pct_points']} pp vs Persistence={hm['persistence_mae_pct_points']} pp "
-            f"(R²: ML={hm['ml_r2']} vs Persist={hm['persistence_r2']})"
+            f"Holdout MAE       : RF={hm['ml_mae_pct_points']} pp vs Persistence={hm['persistence_mae_pct_points']} pp"
         )
         print(
-            f"Holdout Tier Accuracy: {hm['tier_accuracy_pct']}% | "
-            f"HIGH-Flood ROC-AUC: {hm['high_flood_roc_auc']}"
+            f"Holdout R²        : RF={hm['ml_r2']} vs Persistence={hm['persistence_r2']}"
+        )
+        print(
+            f"Holdout Tier Acc  : RF={hm['tier_accuracy_pct']}% vs Persistence={hm['persistence_tier_accuracy_pct']}%"
+        )
+        print(
+            f"Holdout HIGH AUC  : RF={hm['high_flood_roc_auc']} vs Persistence={hm['persistence_high_flood_roc_auc']}"
         )
         print("Top 5 Feature Importances:")
         for f in m["feature_importances"][:5]:
@@ -500,7 +547,7 @@ def main() -> None:
         out = predict_horizons(hist_csv=args.hist_csv, snapshot_json=args.snapshot_json)
         ls = out["last_clean_satellite"]
         print(
-            f"\n=== 24h / 48h / 72h Experimental Water-Extent Outlook Outlook (Anchor: {ls['obs_date']} = {ls['water_pct']:.2f}% {ls['risk_level']}) ==="
+            f"\n=== Experimental 24h / 48h / 72h Rollout (Anchor: {ls['obs_date']} = {ls['water_pct']:.2f}% {ls['risk_level']}) ==="
         )
         for h, row in out["horizons"].items():
             print(
@@ -509,7 +556,9 @@ def main() -> None:
                 f"[p10–p90: {row['interval_p10_pct']:.1f}–{row['interval_p90_pct']:.1f}%, ±{row['uncertainty_std_pct']:.1f}] | "
                 f"P(HIGH)={row['prob_high_flood_pct']:.1f}% | "
                 f"tier={row['estimated_risk_tier']} | "
-                f"conf={row['confidence_score']} ({row['confidence_tier']})"
+                f"step_gap={row['drivers']['days_since_prev_state']}d | "
+                f"sat_age={row['drivers']['days_since_last_satellite']}d | "
+                f"avail={row['confidence_score']} ({row['confidence_tier']})"
             )
         print(f"\nSaved outlook to {OUTLOOK_JSON_DEFAULT}")
 
