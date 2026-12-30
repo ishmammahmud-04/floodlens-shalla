@@ -9,7 +9,7 @@ Live Dashboard: [floodlensv2.streamlit.app](https://floodlensv2.streamlit.app) |
 
 ## Overview
 
-**FLOODLENS v2** connects historical satellite surface-water monitoring with explainable union-level priority scoring, human-in-the-loop sign-off, and physical **ESP8266** warning hardware. Built for **Shalla Upazila, Sunamganj** (4 core unions), the system turns Earth-observation water-extent records and interactive What-If stress tests into deterministic LED and buzzer alerts—usable both **remotely via a public URL** and **locally offline**.
+**FLOODLENS v2** connects historical satellite surface-water monitoring with explainable union-level priority scoring, human-in-the-loop sign-off, and physical **ESP8266** warning hardware. Built for **Shalla Upazila, Sunamganj** (4 core unions), the system turns Earth-observation water-extent records and interactive What-If stress tests into deterministic LED and buzzer alerts — usable both **remotely via a public URL** and **locally offline**.
 
 ---
 
@@ -30,9 +30,9 @@ Live Dashboard: [floodlensv2.streamlit.app](https://floodlensv2.streamlit.app) |
   - Mapped Water Footprint (km²): `0.20`
   - Terrain `<5 m DEM`: `0.20`
 - **Human-in-the-Loop Governance:** Flags `CRITICAL` unions with **Human sign-off: `REQUIRED`**.
-- **Interactive What-If Sliders & Event-Driven Sync:** Adjust extra water expansion (percentage points) and extra 3-day rainfall stress (mm). **Auto-sync What-If to ESP8266** sends `POST /api/risk` **only when the hardware risk tier changes** (avoiding alert spam).
+- **Interactive What-If Sliders & Event-Driven Sync:** Adjust extra water expansion (percentage points) and extra 3-day rainfall stress (mm). **Auto-sync What-If to ESP8266** sends `POST /api/risk` **only when the hardware risk tier changes** (preventing network spam and repeated buzzer triggers).
 - **ML Benchmark (v2.1 — Page 7, Tab 3):** Compares **Random Forest** against a **Persistence** baseline across 4 evaluation metrics *(see Results below)*.
-- **Dual-Mode Connectivity:** Run purely offline over LAN (`localhost`), or trigger physical hardware from any external network via `floodlensv2.streamlit.app` + a `cloudflared` HTTPS quick tunnel.
+- **Dual-Mode Hardware Control:** Run purely offline over local Wi-Fi (`localhost`), or trigger physical hardware from any external network via `floodlensv2.streamlit.app` + a **Cloudflare Quick Tunnel** (`cloudflared`).
 
 ---
 
@@ -40,61 +40,135 @@ Live Dashboard: [floodlensv2.streamlit.app](https://floodlensv2.streamlit.app) |
 
 ```text
 Satellite Water Data (CSV, 250 dates) + Offline OPERA PNG + Local Forecast Cache (JSON)
-                                     │
-                                     ▼
-                    Streamlit Dashboard (7 Pages)
+                                        │
+                                        ▼
+                      Streamlit Dashboard (7 Pages)
                  Page 7: v2 Intelligence Hub (Scoring + What-If)
-                                     │
-                ┌────────────────────┴────────────────────┐
-                │                                         │
-      [Remote Demo Mode]                       [Local Offline Mode]
-  floodlensv2.streamlit.app                    python -m streamlit run app.py
-                │                                         │
-  cloudflared HTTPS Quick Tunnel                Direct LAN HTTP Request
-  (https://<random>.trycloudflare.com)                    │
-                │                                         │
-                └────────────────────┬────────────────────┘
-                                     ▼
-                 ESP8266 NodeMCU / Wemos D1 Mini
-              HTTP Server on LAN (:8000) — NTP Synced
-               ├── GET  /status     (telemetry JSON)
-               └── POST /api/risk   (tier update)
-                                     │
-                                     ▼
-         LEDs (D1 Red, D2 Green, D5 Blue) + Buzzer (D6) + Ack Button (D7)
+               (Auto-sync triggers ONLY when hardware tier changes)
+                                        │
+                 ┌──────────────────────┴──────────────────────┐
+                 │                                             │
+       [Remote Demo Mode]                            [Local Offline Mode]
+   floodlensv2.streamlit.app                       python -m streamlit run app.py
+                 │                                             │
+     HTTPS POST /api/risk                            Direct LAN HTTP POST
+   (https://<random>.trycloudflare.com)            ([http://192.168.0.105:8000](http://192.168.0.105:8000))
+                 │                                             │
+                 ▼                                             │
+      Cloudflare Edge (TLS + Routing)                          │
+                 │                                             │
+   Outbound Encrypted QUIC Tunnel                              │
+   (No router port-forwarding needed)                          │
+                 │                                             │
+                 ▼                                             │
+     Host Laptop (cloudflared CLI)                             │
+     Forwards to [http://192.168.0.105:8000](http://192.168.0.105:8000)                     │
+                 │                                             │
+                 └──────────────────────┬──────────────────────┘
+                                        ▼
+                  ESP8266 NodeMCU / Wemos D1 Mini (:8000)
+                   Wi-Fi LAN  •  NTP Synced  •  HTTP Server
+                    ├── GET  /status     (telemetry JSON)
+                    └── POST /api/risk   (tier update)
+                                        │
+                                        ▼
+          LEDs (D1 Red, D2 Green, D5 Blue) + Buzzer (D6) + Ack Button (D7)
 ```
 
 ---
 
-## Hardware Setup (ESP8266)
+## How the ESP8266 Firmware & Hardware Work
 
-Board: **ESP8266 (NodeMCU / Wemos D1 Mini)** *(replaces earlier ESP32 pin drafts)*
+The physical alert node runs on an **ESP8266 (NodeMCU / Wemos D1 Mini)** *(replacing earlier ESP32 pin drafts)* acting as a lightweight local HTTP server on port `8000`. It has **no direct outbound connection to Streamlit Cloud**; it simply listens on the local Wi-Fi network and updates its GPIO outputs deterministically whenever a valid risk command arrives or the physical button is pressed.
 
-### Pinout
+### 1. Boot Sequence & Runtime Loop
 
-| ESP8266 Pin | Component | Wiring / Notes |
+On power-up or reset, the firmware executes four startup stages (visible in the Arduino Serial Monitor):
+
+1. **GPIO Initialization:** Configures LED outputs (`D1`, `D2`, `D5`), buzzer drive (`D6`), and acknowledge input (`D7`).
+2. **Wi-Fi Connection:** Connects to the configured local Wi-Fi network (credentials kept local only; redacted before committing) and obtains a LAN IP via DHCP (e.g., `192.168.0.105`).
+3. **NTP Time Sync:** Synchronizes internal clock via NTP (`Syncing NTP time. synced!`) so status outputs and event logging share accurate UTC timestamps.
+4. **HTTP Server Startup:** Starts the web server on port `8000` (`HTTP server started (/status, /api/risk).`) and prints its reachable local base URL (`http://192.168.0.105:8000`).
+
+### 2. Local HTTP Endpoints
+
+| Method & Path | Purpose | Behavior |
 | --- | --- | --- |
-| `D1` | Red LED | `HIGH` risk indicator |
-| `D2` | Green LED | `LOW` risk indicator |
-| `D5` | Blue LED | `MODERATE` risk indicator |
-| `D6` | Active Buzzer | VCC/+ driven directly by `D6` (**active-HIGH**; prevents always-on buzzer) |
-| `D7` | Acknowledge Button | Physical mute button for `HIGH` buzzer |
+| `GET /status` | Live telemetry / health check | Returns current JSON state (including `"system": "FLOODLENS_ESP8266"` and current `"risk_level"`). Safe for read-only browser checks. |
+| `POST /api/risk` | Tier update command | Called by Streamlit when the hardware tier changes. Updates the active risk state and drives LEDs and buzzer accordingly. |
 
-### Deterministic Alert States
+### 3. Pin Mapping & Hardware Design
 
-| Tier | LEDs | Buzzer (`D6`) | Behavior |
-| --- | --- | --- | --- |
-| `LOW` | Green (`D2`) ON | OFF | Normal / low risk |
-| `MODERATE` | Blue (`D5`) ON | OFF | Elevated watch |
-| `HIGH` | Red (`D1`) ON | ON | Pressing `D7` mutes buzzer while Red LED stays latched ON |
-| `UNKNOWN` | All OFF | OFF | Safe hold when no valid tier is set |
+| ESP8266 Pin | Component | Wiring / Drive Logic |
+| --- | --- | --- |
+| `D1` | Red LED | Active indicator for `HIGH` tier |
+| `D2` | Green LED | Active indicator for `LOW` tier |
+| `D5` | Blue LED | Active indicator for `MODERATE` tier |
+| `D6` | Active Buzzer | **VCC/+ wired directly to `D6` (active-HIGH drive)** |
+| `D7` | Acknowledge Button | Physical local mute button during `HIGH` alerts |
 
-### Local HTTP API
+> **Hardware Fix — Buzzer "Always-On" Resolution:** Earlier breadboard wiring triggered the buzzer continuously at idle. Wiring the active buzzer's **VCC/+ terminal directly to `D6`** and driving it **active-HIGH** ensures `D6 = LOW` silences the buzzer cleanly across `LOW`, `MODERATE`, and `UNKNOWN`, and `D6 = HIGH` sounds it only during an unacknowledged `HIGH` alert.
 
-Once connected to Wi-Fi and NTP-synced, the ESP8266 prints its local address on the Arduino Serial Monitor (for example, `http://192.168.0.105:8000`):
+### 4. Deterministic Alert State Machine & Acknowledge Latch
 
-- **`GET /status`** — Returns live JSON status (e.g., `"system": "FLOODLENS_ESP8266"`, `"risk_level"`).
-- **`POST /api/risk`** — Accepts risk tier updates from the Streamlit dashboard.
+| Tier | Green (`D2`) | Blue (`D5`) | Red (`D1`) | Buzzer (`D6`) | Notes |
+| --- | :---: | :---: | :---: | :---: | --- |
+| `LOW` | ON | OFF | OFF | OFF | Baseline / safe condition |
+| `MODERATE` | OFF | ON | OFF | OFF | Elevated watch condition |
+| `HIGH` | OFF | OFF | ON | ON | Active alarm; pressing **`D7`** mutes buzzer while **Red LED stays latched ON** |
+| `UNKNOWN` | OFF | OFF | OFF | OFF | Safe hold when no valid tier is received |
+
+- **Human Acknowledgment (`D7`):** Pressing the physical button silences the audible alarm for operator comfort while keeping the Red LED latched ON so the visual `HIGH` warning is never lost.
+- **Event-Driven Sync (Dashboard Side):** On `v2 Intelligence Hub`, the app monitors the derived hardware tier (for example, `Peak union water: 81.1% -> Hardware tier: HIGH`). It sends `POST /api/risk` **only when the tier changes** (e.g., `HIGH` -> `MODERATE` -> `HIGH`), avoiding redundant HTTP traffic and repetitive buzzer resets.
+
+---
+
+## How the Cloudflare Tunnel Integration Works
+
+### Why a Tunnel Is Needed
+
+When FLOODLENS v2 runs in the cloud at `floodlensv2.streamlit.app`, the Streamlit backend runs on remote cloud servers over **HTTPS**. It **cannot** send a request directly to `http://192.168.0.105:8000` for two reasons:
+
+1. **Private LAN Isolation:** `192.168.0.105` is a private local IP reachable only inside your local Wi-Fi router — the public internet cannot route to it.
+2. **Router Firewall & HTTPS Requirements:** Standard Wi-Fi routers block unsolicited inbound connections, and exposing raw unencrypted local HTTP devices via router port-forwarding exposes your home/venue network and breaks TLS/HTTPS expectations.
+
+Using a **Cloudflare Quick Tunnel (`cloudflared`)** solves both **without changing a single line of ESP8266 firmware**, without opening router ports, and without needing a Cloudflare account or custom domain.
+
+### End-to-End Request Flow
+
+1. **Outbound Tunnel Setup:** On a Windows laptop sharing the same Wi-Fi network as the ESP8266, run:
+   ```powershell
+   cloudflared tunnel --url [http://192.168.0.105:8000](http://192.168.0.105:8000)
+   ```
+2. **Encrypted Edge Connection:** `cloudflared` performs connectivity pre-checks (DNS, UDP, TCP, Cloudflare API) and opens an **outbound encrypted connection** to the nearest Cloudflare edge location — using **QUIC** as the primary protocol (with HTTP/2 over TCP verified as fallback). No inbound router ports are opened.
+3. **Ephemeral Public HTTPS Endpoint:** Cloudflare assigns a random, TLS-secured hostname in the form `https://<random-words>.trycloudflare.com` (with edge DDoS protection and without exposing your local IP).
+4. **Remote User Trigger:** A teammate or judge on **any external Wi-Fi or mobile network** opens `floodlensv2.streamlit.app` -> **`7. v2 Intelligence Hub`**, turns ON **Auto-sync What-If to ESP8266**, pastes the **base** `https://<random-words>.trycloudflare.com` URL (no `/status`, no trailing slash), and changes the What-If sliders or scenario dropdown so the hardware tier transitions.
+5. **Cloud-to-Edge-to-Hardware Relay:**
+   - Streamlit sends `POST https://<random-words>.trycloudflare.com/api/risk`.
+   - Cloudflare terminates HTTPS at its edge and routes the request down the active outbound tunnel to `cloudflared` on the host laptop.
+   - `cloudflared` relays the plain HTTP request over local Wi-Fi to `http://192.168.0.105:8000/api/risk`.
+   - The ESP8266 updates its LEDs and buzzer within ~1–2 seconds.
+6. **Read-Only External Verification:** Opening `https://<random-words>.trycloudflare.com/status` in any browser externally returns the live JSON status directly from the board.
+7. **Teardown:** Pressing `Ctrl+C` in the `cloudflared` terminal closes the tunnel and immediately invalidates the public URL for everyone.
+
+### Remote Demo Mode vs. Local Offline Mode
+
+| Aspect | Remote Demo Mode (Cloudflare Tunnel) | Local Offline Mode (LAN Direct) |
+| --- | --- | --- |
+| **Dashboard URL** | `https://floodlensv2.streamlit.app` | `http://localhost:8501` |
+| **ESP8266 URL in App** | `https://<random>.trycloudflare.com` | `http://192.168.0.105:8000` |
+| **Who Can Trigger It** | Anyone on any Wi-Fi / mobile data (with the current URL) | Devices connected to the same local Wi-Fi / LAN |
+| **Router Config / Port Forwarding** | None (outbound QUIC/HTTP2 tunnel) | None |
+| **Internet Required** | Yes (host laptop + tester) | No (works even if venue internet drops) |
+| **ESP8266 Firmware Changes** | None | None |
+
+### Operational Limits & Security Notes
+
+- **Temporary / Demo-Only:** Cloudflare Quick Tunnels carry **no uptime guarantee**, rotate to a **new random hostname** every time `cloudflared` restarts, support up to **200 in-flight requests** (returning HTTP `429` beyond that), and do not support Server-Sent Events (SSE).
+- **Per-Session Browser Isolation:** Each visitor's Streamlit session is independent, so every remote tester must enable **Auto-sync** and paste the active `.trycloudflare.com` base URL on their own device.
+- **Host Dependency:** The host laptop running `cloudflared` must stay **awake**, keep the terminal open, and remain on the **same Wi-Fi network** as the ESP8266 (if DHCP changes the ESP8266 IP after a reboot, restart `cloudflared` with the new IP).
+- **Why `--allowed-mail` Is Not Used for Triggers:** Although newer `cloudflared` versions (`2026.9.2+`) support email one-time PIN gates via `--allowed-mail`, that feature requires an interactive browser session and does not support non-interactive API requests like Streamlit's `POST /api/risk`. Instead, restrict demo access by sharing the ephemeral URL only during the live test and shutting down the tunnel with `Ctrl+C` right afterward.
+- **Production Path:** For permanent deployment, replace Quick Tunnels with authenticated **MQTT over TLS** (or a named persistent tunnel with device auth tokens) so field sirens cannot be triggered anonymously.
 
 ---
 
@@ -105,12 +179,12 @@ Key files tracked on the `v2-intelligence` branch *(verify exact list against yo
 ```text
 FloodLens/
 ├── app.py                                              # Main Streamlit entry point
-├── v2_intelligence_page.py                             # Page 7: v2 Intelligence Hub & auto-sync logic
+├── v2_intelligence_page.py                             # Page 7: v2 Intelligence Hub & tier-change auto-sync
 ├── cloud_ai_server.py                                  # Cloud / forecast intelligence helpers
 ├── esp32_server.py                                     # Local IoT bridge module (legacy filename; deployed node is ESP8266)
 ├── verify_software.py                                  # Automated software checks (42/42 PASS)
 ├── FLOODLENS_Shalla_Historical_Water_Extent_2024_2026.csv
-├── floodlens_esp8266.ino                               # [Optional backup copy — REDACT Wi-Fi credentials first!]
+├── floodlens_esp8266.ino                               # [Optional backup — REDACT Wi-Fi credentials first!]
 └── cache/                                              # Auto-generated local runtime cache (keep untracked in Git)
     ├── multi_source_latest.json
     ├── discharge_forecast.json
@@ -119,51 +193,44 @@ FloodLens/
 
 ---
 
-## Running FLOODLENS v2
+## Quick Start Guide
 
-### 1. Power & Verify the ESP8266
+### 1. Flash & Boot the ESP8266
 
-1. Flash `floodlens_esp8266.ino` using the Arduino IDE (with your own Wi-Fi SSID and password set **locally**—do not commit real credentials).
-2. Open the Serial Monitor and confirm boot output:
+1. Open `floodlens_esp8266.ino` in the Arduino IDE and set your local Wi-Fi SSID/password (**do not commit real credentials**).
+2. Upload to your NodeMCU / Wemos D1 Mini and open the Serial Monitor.
+3. Confirm boot output:
    - Wi-Fi connected
    - `Syncing NTP time. synced!`
    - `ESP8266 IP Address: http://<ESP8266_IP>:8000` (example: `http://192.168.0.105:8000`)
    - `HTTP server started (/status, /api/risk).`
-3. Verify locally by opening `http://<ESP8266_IP>:8000/status` in a browser on the same Wi-Fi network.
+4. Verify locally in a browser on the same Wi-Fi: `http://<ESP8266_IP>:8000/status`.
 
-### 2. Option A — Remote Public Demo (No Local Python Needed)
+### 2. Option A — Start Remote Public Demo (`cloudflared`)
 
-Use this mode when judges or teammates trigger your board from another device or Wi-Fi/mobile network:
+```powershell
+# Run on a laptop connected to the same Wi-Fi as the ESP8266:
+# (Install if missing: winget install --id Cloudflare.cloudflared)
+cloudflared tunnel --url [http://192.168.0.105:8000](http://192.168.0.105:8000)
+```
 
-1. Start a Cloudflare quick tunnel from a terminal on a laptop connected to the **same Wi-Fi** as the ESP8266:
-   ```powershell
-   cloudflared tunnel --url [http://192.168.0.105:8000](http://192.168.0.105:8000)
-   ```
-   *(Replace `192.168.0.105` with your board's current IP if DHCP assigns a different one. Leave this terminal open and your laptop awake.)*
-2. Copy the temporary `https://<random-words>.trycloudflare.com` URL printed in the terminal.
-   - To **view** live JSON externally, open `https://<random-words>.trycloudflare.com/status`.
-   - To **control** the hardware, use the **base URL only** (no `/status`, no trailing slash).
-3. Open **[floodlensv2.streamlit.app](https://floodlensv2.streamlit.app)** → **`7. v2 Intelligence Hub`**.
-4. Toggle **Auto-sync What-If to ESP8266** **ON**, paste the base `.trycloudflare.com` URL into the URL field, and press **Enter**.
-   *(Each user's browser session is independent, so every remote tester must toggle sync ON and paste the tunnel URL.)*
-5. Change the scenario dropdown or What-If sliders so the `Hardware tier:` label changes (e.g., `HIGH` → `MODERATE`/`LOW` → `HIGH`). Auto-sync only sends when the tier actually changes.
-6. Press **`Ctrl+C`** in the `cloudflared` terminal when finished to close the public link.
-
-> **Important:** Quick tunnel URLs (`trycloudflare.com`) have no uptime SLA and generate a new random URL every time `cloudflared` restarts.
+1. Copy the printed `https://<random-words>.trycloudflare.com` URL.
+2. Verify externally on mobile data by opening `https://<random-words>.trycloudflare.com/status`.
+3. Open **[floodlensv2.streamlit.app](https://floodlensv2.streamlit.app)** -> **`7. v2 Intelligence Hub`**.
+4. Toggle **Auto-sync What-If to ESP8266** **ON**, paste the **base** URL (no `/status`, no trailing slash), and press **Enter**.
+5. Change the scenario dropdown or What-If sliders until the `Hardware tier:` label switches (e.g., `HIGH` -> `MODERATE`/`LOW` -> `HIGH`).
+6. Press **`Ctrl+C`** in PowerShell when finished to close the tunnel.
 
 ### 3. Option B — Local Offline Backup
-
-Use this mode if venue internet is unavailable:
 
 ```bash
 git clone <your-repo-url>
 cd FloodLens
 git checkout v2-intelligence
-# Install your Python environment dependencies, then launch:
 python -m streamlit run app.py
 ```
 
-Point the dashboard's ESP8266 URL field to `http://192.168.0.105:8000` (your board's local LAN IP).
+Enter `http://192.168.0.105:8000` (or the board's current LAN IP) into the ESP8266 URL box.
 
 ---
 
@@ -184,7 +251,7 @@ Point the dashboard's ESP8266 URL field to `http://192.168.0.105:8000` (your boa
 | Habibpur Flooded Area | `53.75 km²` (`70.7%` of union) |
 | Habibpur Est. Exposed Pop / `<5 m DEM` | `29,923` / `71.0%` |
 | Primary Score Drivers | Est. Population Exposure (`+30.0 pts`), Relative Water Expansion (`+21.2 pts`) |
-| Peak Union Water → Hardware Tier | `81.1%` → **`HIGH`** |
+| Peak Union Water -> Hardware Tier | `81.1%` -> **`HIGH`** |
 | Human Sign-Off | **`REQUIRED (tier=CRITICAL)`** |
 
 ### v2.1 ML Benchmark (Page 7, Tab 3 — Random Forest vs. Persistence)
@@ -196,7 +263,7 @@ Point the dashboard's ESP8266 URL field to `http://192.168.0.105:8000` (your boa
 | `[Metric 3]` | `[insert value]` | `[insert value]` |
 | `[Metric 4]` | `[insert value]` | `[insert value]` |
 
-### Hardware & Evidence Pack
+### Evidence Pack Checklist
 
 - [ ] `verify_software.py` `42/42` screenshot
 - [ ] 4 ESP8266 state photos (`LOW`, `MODERATE`, `HIGH`, `UNKNOWN`)
@@ -207,24 +274,26 @@ Point the dashboard's ESP8266 URL field to `http://192.168.0.105:8000` (your boa
 
 ## Security & Git Hygiene
 
-- **Never commit Wi-Fi credentials:** Before copying `floodlens_esp8266.ino` into this repository, replace your real SSID and password with `"YOUR_WIFI_NAME"` and `"YOUR_WIFI_PASSWORD"`.
-- **Ignore runtime cache files:** Keep `cache/` out of Git (add `cache/` to `.gitignore`) so local forecast JSON updates (`multi_source_latest.json`, `discharge_forecast.json`, `rainfall_forecast.json`) don't clutter commits.
-- **Close tunnels after demos:** Stop `cloudflared` with `Ctrl+C` so no one outside your team can trigger the buzzer after testing.
+- **Never commit Wi-Fi credentials:** If adding `floodlens_esp8266.ino` to this repo as a backup, replace your real SSID/password with `"YOUR_WIFI_NAME"` and `"YOUR_WIFI_PASSWORD"` in the repo copy first.
+- **Keep runtime caches untracked:** Add `cache/` to `.gitignore` so local JSON refreshes (`multi_source_latest.json`, `discharge_forecast.json`, `rainfall_forecast.json`) don't pollute commits.
+- **Always close demo tunnels:** Press `Ctrl+C` in PowerShell once testing wraps up so the public URL stops accepting triggers.
 
 ---
 
 ## Limitations
 
-- **Proxy Data & Static Terrain:** Population exposure values are estimates rather than live headcounts; `<5 m DEM` does not model drainage blockages or embankment failures.
-- **Revisit & API Latency:** Satellite passes occur at multi-day intervals (latest pass in the current snapshot: `2026-12-25 23:46 UTC`), limiting detection of sub-daily flash floods; forecast JSONs rely on external API availability.
-- **Prototype Connectivity & Power:** `trycloudflare.com` quick tunnels are strictly for live demos and require the host laptop to remain awake on the same LAN. The current breadboard node runs on USB power without an IP-rated enclosure or battery/solar backup.
+- **Proxy Data & Static Terrain:** Population exposure values are estimates, not live headcounts; `<5 m DEM` does not model drainage blockages or embankment failures.
+- **Satellite & Forecast Latency:** Multi-day satellite revisit intervals (latest pass in current snapshot: `2026-12-25 23:46 UTC`) limit sub-daily flash-flood detection; forecast JSONs depend on external APIs.
+- **Hardware & Transport Scope:** Breadboard USB-powered single-node build lacks an IP-rated enclosure, solar/battery backup, and off-grid cellular/LoRa failover. `trycloudflare.com` quick tunnels are strictly for live demos, not production alerting.
 
 ---
 
 ## Future Work
 
 - Weatherproof PCB enclosure with battery and solar power management
-- **LoRa / GSM (SMS)** failover for off-grid alerting when Wi-Fi or broadband drops
-- Authenticated **MQTT over TLS** (or persistent named tunnels) replacing quick tunnels
+- **LoRa / GSM (SMS)** failover for off-grid alerting when local Wi-Fi or broadband fails
+- Authenticated **MQTT over TLS** (or persistent named tunnel with device auth tokens) replacing quick tunnels
 - Integration of real-time upstream river-gauge feeds and local disaster committee validation
-- Multi-node expansion across neighboring Sunamganj/haor upazilas with Bangla voice/SMS alerts
+- Multi-node rollout across neighboring Sunamganj/haor upazilas with Bangla voice/SMS alerts
+
+---
