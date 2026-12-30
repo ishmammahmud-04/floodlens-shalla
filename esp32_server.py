@@ -6,6 +6,7 @@ import risk_engine
 HOST = "127.0.0.1"
 PORT = 8000
 MAX_BODY_BYTES = 65536
+MAX_DRAIN_BYTES = 262144  # 256 KB cap when discarding unwanted/oversized POST bodies
 
 INDICATOR_MAP = {
     "LOW": "GREEN=ON  | YELLOW=OFF | RED=OFF | BUZZER=OFF",
@@ -22,11 +23,32 @@ def _reject_json_constant(token: str):
 class MockESP32Handler(BaseHTTPRequestHandler):
     def _send_json(self, status_code: int, body: dict):
         encoded = json.dumps(body, allow_nan=False).encode("utf-8")
-        self.send_response(status_code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(encoded)))
-        self.end_headers()
-        self.wfile.write(encoded)
+        self.close_connection = True
+        try:
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(encoded)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            return
+
+    def _drain_body(self, max_bytes: int = MAX_DRAIN_BYTES) -> None:
+        """Read and discard unread POST bytes so Windows Winsock avoids TCP RST."""
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return
+        try:
+            remaining = min(max(int(raw_len), 0), max_bytes)
+        except ValueError:
+            return
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 8192))
+            if not chunk:
+                break
+            remaining -= len(chunk)
 
     def do_GET(self):
         if self.path == "/status":
@@ -43,6 +65,7 @@ class MockESP32Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path != "/api/risk":
+            self._drain_body()
             self._send_json(404, {"status": "error", "reason": "not_found"})
             return
 
@@ -56,6 +79,7 @@ class MockESP32Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"status": "rejected", "reason": "empty_body"})
             return
         if length > MAX_BODY_BYTES:
+            self._drain_body(MAX_DRAIN_BYTES)
             self._send_json(400, {"status": "rejected", "reason": "payload_too_large"})
             return
 
@@ -65,6 +89,18 @@ class MockESP32Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, ValueError) as err:
             print(f"\n[REJECTED] Invalid JSON received: {err}")
             self._send_json(400, {"status": "rejected", "reason": "invalid_json", "errors": [str(err)]})
+            return
+
+        if not isinstance(data, dict):
+            print("\n[REJECTED] JSON root must be an object.")
+            self._send_json(
+                400,
+                {
+                    "status": "rejected",
+                    "reason": "invalid_json_type",
+                    "errors": ["JSON payload must be an object."],
+                },
+            )
             return
 
         is_valid, errors = risk_engine.validate_payload(data)

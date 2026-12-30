@@ -3,7 +3,7 @@ FLOODLENS v2 -- Cloud AI & IoT Decision Server (FastAPI)
 
 Unifies the FLOODLENS software stack behind a clean REST API (Option B Cloud AI):
   - GET  /status     : Server health, ML model status, latest Shalla risk tier
-  - GET  /predict    : Live +24h/+48h/+72h ML flood risk & uncertainty outlook
+  - GET  /predict    : Live +24h/+48h/+72h ML experimental water-extent & uncertainty outlook
   - GET  /priority   : Explainable Union Priority & What-If simulation endpoint
   - POST /alert      : Backward-compatible receiver for risk_engine.py & Page 5
   - POST /telemetry  : Cloud AI endpoint for ESP32 + MPU-6050 sensor fusion
@@ -32,7 +32,7 @@ import risk_engine
 app = FastAPI(
     title="FLOODLENS v2 Cloud AI Server",
     version="2.0.0",
-    description="Multi-source flood risk outlook, explainable union priority, and ESP32 Cloud AI decision backend.",
+    description="Multi-source experimental water-extent outlook, explainable union priority, and ESP32 Cloud AI decision backend.",
 )
 
 STATE: dict[str, Any] = {

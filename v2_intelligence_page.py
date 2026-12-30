@@ -1014,7 +1014,73 @@ def _render_priority_tab(data_health: dict[str, Any]) -> None:
             f"Running with degraded Data Availability Score ({summary['data_confidence_score']:.3f}) "
             "from Tab 1 outage toggles — human approval required."
         )
+    # --- Live ESP8266 Auto-Sync (What-If Scenario) ---
+    with st.container(border=True):
+        c_tog, c_url = st.columns([1.1, 1.5])
+        sync_hw = c_tog.toggle(
+            "Auto-sync What-If to ESP8266",
+            value=False,
+            key="v2_sync_esp8266",
+        )
+        esp_url = c_url.text_input(
+            "ESP8266 URL",
+            value="http://192.168.0.105:8000",
+            disabled=not sync_hw,
+            key="v2_esp8266_url",
+            label_visibility="collapsed",
+        )
 
+        if not sync_hw:
+            st.session_state["v2_last_hw_tier"] = None
+        else:
+            from datetime import datetime, timezone
+            import uuid
+            import risk_engine
+
+            # Derive deterministic tier from the same 25% / 60% thresholds used in Tab 3
+            max_flood_pct = float(df["flooded_pct"].max()) if not df.empty else float("nan")
+            total_flood_km2 = float(df["flooded_km2"].sum()) if not df.empty else 0.0
+
+            if data_health.get("mode") == "FALLBACK" or not pd.notna(max_flood_pct):
+                sim_risk = "UNKNOWN"
+                sim_action = "HOLD_NO_SIGNAL"
+            elif max_flood_pct >= 60.0:
+                sim_risk = "HIGH"
+                sim_action = "PRIORITIZE_FIELD_ASSESSMENT"
+            elif max_flood_pct >= 25.0:
+                sim_risk = "MODERATE"
+                sim_action = "INCREASE_MONITORING"
+            else:
+                sim_risk = "LOW"
+                sim_action = "NORMAL_MONITORING"
+
+            cov_pct = max(0.0, min(100.0, float(summary.get("data_confidence_score", 1.0)) * 100.0))
+            now_utc = datetime.now(timezone.utc)
+
+            sim_payload = {
+                "system": "FLOODLENS",
+                "location": f"Shalla ({summary.get('top_union', 'Core Unions')})",
+                "obs_date": now_utc.strftime("%Y-%m-%d"),
+                "risk_level": sim_risk,
+                "water_area_km2": round(max(0.0, total_flood_km2), 2),
+                "valid_coverage_pct": round(cov_pct, 2),
+                "action": sim_action,
+                "generated_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "message_id": f"sim-{uuid.uuid4().hex[:6]}",
+            }
+
+            if sim_risk != st.session_state.get("v2_last_hw_tier"):
+                res = risk_engine.send_payload(sim_payload, base_url=esp_url, dry_run=False)
+                st.session_state["v2_last_hw_tier"] = sim_risk
+                if res.get("ok"):
+                    st.toast(f"ESP8266 updated → {sim_risk} (peak {max_flood_pct:.1f}%)")
+                else:
+                    st.warning(f"ESP8266 unreachable: {res.get('response')}")
+
+            st.caption(
+                f"Peak union water: **{max_flood_pct:.1f}%** → Hardware tier: **`{sim_risk}`** "
+                f"(auto-sends only when tier changes)."
+            )
     st.markdown(f"**Why #1 ({summary['top_union']})?**  \n{summary['why_number_one']}")
 
     _render_union_map(df)
