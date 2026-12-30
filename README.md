@@ -3,7 +3,7 @@
 **Hardware-in-the-Loop Flood Intelligence & Field-Alert Prototype for Shalla Upazila, Sunamganj**
 
 *UFTB IRE 2026 Innovation Summit*  
-Live Dashboard: [floodlensv2.streamlit.app](https://floodlensv2.streamlit.app) | Active Branch: `v2-intelligence`
+Live Dashboard: [floodlensv2.streamlit.app](https://floodlensv2.streamlit.app) | Repository: [ishmammahmud-04/floodlens-shalla](https://github.com/ishmammahmud-04/floodlens-shalla) | Active Branch: `v2-intelligence`
 
 ---
 
@@ -79,14 +79,14 @@ Satellite Water Data (CSV, 250 dates) + Offline OPERA PNG + Local Forecast Cache
 
 ## How the ESP8266 Firmware & Hardware Work
 
-The physical alert node runs on an **ESP8266 (NodeMCU / Wemos D1 Mini)** *(replacing earlier ESP32 pin drafts)* acting as a lightweight local HTTP server on port `8000`. It has **no direct outbound connection to Streamlit Cloud**; it simply listens on the local Wi-Fi network and updates its GPIO outputs deterministically whenever a valid risk command arrives or the physical button is pressed.
+The physical alert node runs `esp8266.ino` (392 lines, committed on `v2-intelligence` at `a7b2d15`) on an **ESP8266 (NodeMCU / Wemos D1 Mini)** *(replacing earlier ESP32 pin drafts)* acting as a lightweight local HTTP server on port `8000`. It has **no direct outbound connection to Streamlit Cloud**; it listens on the local Wi-Fi network and updates its GPIO outputs deterministically whenever a valid risk command arrives or the physical button is pressed.
 
 ### 1. Boot Sequence & Runtime Loop
 
 On power-up or reset, the firmware executes four startup stages (visible in the Arduino Serial Monitor):
 
 1. **GPIO Initialization:** Configures LED outputs (`D1`, `D2`, `D5`), buzzer drive (`D6`), and acknowledge input (`D7`).
-2. **Wi-Fi Connection:** Connects to the configured local Wi-Fi network (credentials kept local only; redacted before committing) and obtains a LAN IP via DHCP (e.g., `192.168.0.105`).
+2. **Wi-Fi Connection:** Connects to the configured local Wi-Fi network (real credentials are applied locally only; the committed `esp8266.ino` uses `"demo"` for both SSID and password) and obtains a LAN IP via DHCP (e.g., `192.168.0.105`).
 3. **NTP Time Sync:** Synchronizes internal clock via NTP (`Syncing NTP time. synced!`) so status outputs and event logging share accurate UTC timestamps.
 4. **HTTP Server Startup:** Starts the web server on port `8000` (`HTTP server started (/status, /api/risk).`) and prints its reachable local base URL (`http://192.168.0.105:8000`).
 
@@ -174,17 +174,17 @@ Using a **Cloudflare Quick Tunnel (`cloudflared`)** solves both **without changi
 
 ## Repository Structure
 
-Key files tracked on the `v2-intelligence` branch *(verify exact list against your repo before publishing)*:
+Key files tracked on the `v2-intelligence` branch:
 
 ```text
-FloodLens/
+floodlens-shalla/
 ├── app.py                                              # Main Streamlit entry point
 ├── v2_intelligence_page.py                             # Page 7: v2 Intelligence Hub & tier-change auto-sync
 ├── cloud_ai_server.py                                  # Cloud / forecast intelligence helpers
 ├── esp32_server.py                                     # Local IoT bridge module (legacy filename; deployed node is ESP8266)
 ├── verify_software.py                                  # Automated software checks (42/42 PASS)
+├── esp8266.ino                                         # ESP8266 firmware (392 lines; SSID/password set to "demo")
 ├── FLOODLENS_Shalla_Historical_Water_Extent_2024_2026.csv
-├── floodlens_esp8266.ino                               # [Optional backup — REDACT Wi-Fi credentials first!]
 └── cache/                                              # Auto-generated local runtime cache (keep untracked in Git)
     ├── multi_source_latest.json
     ├── discharge_forecast.json
@@ -197,7 +197,7 @@ FloodLens/
 
 ### 1. Flash & Boot the ESP8266
 
-1. Open `floodlens_esp8266.ino` in the Arduino IDE and set your local Wi-Fi SSID/password (**do not commit real credentials**).
+1. Open `esp8266.ino` in the Arduino IDE (or your separate local flashing sketch). The committed repo copy uses `"demo"` for both Wi-Fi SSID and password — replace both **locally** with your real network credentials before uploading, and do **not** commit real credentials back to GitHub.
 2. Upload to your NodeMCU / Wemos D1 Mini and open the Serial Monitor.
 3. Confirm boot output:
    - Wi-Fi connected
@@ -224,8 +224,8 @@ cloudflared tunnel --url [http://192.168.0.105:8000](http://192.168.0.105:8000)
 ### 3. Option B — Local Offline Backup
 
 ```bash
-git clone <your-repo-url>
-cd FloodLens
+git clone [https://github.com/ishmammahmud-04/floodlens-shalla.git](https://github.com/ishmammahmud-04/floodlens-shalla.git)
+cd floodlens-shalla
 git checkout v2-intelligence
 python -m streamlit run app.py
 ```
@@ -258,13 +258,15 @@ Enter `http://192.168.0.105:8000` (or the board's current LAN IP) into the ESP82
 
 | Metric | Random Forest | Persistence Baseline |
 | --- | --- | --- |
-| `[Metric 1]` | `[insert value]` | `[insert value]` |
-| `[Metric 2]` | `[insert value]` | `[insert value]` |
-| `[Metric 3]` | `[insert value]` | `[insert value]` |
-| `[Metric 4]` | `[insert value]` | `[insert value]` |
+| `MAE` | `7.2 pp` | `6.28 pp` |
+| `Holdout R²` | `0.7224` | `0.7295` |
+| `Tier Accuracy` | `78.82%` | `83.53%` |
+| `HIGH ROC-AUC` | `0.8996` | `0.922` |
 
 ### Evidence Pack Checklist
 
+- [x] `esp8266.ino` committed to `v2-intelligence` (`a7b2d15`, credentials set to `"demo"`)
+- [x] Remote public URL trigger verified (`floodlensv2.streamlit.app` -> `cloudflared` -> ESP8266)
 - [ ] `verify_software.py` `42/42` screenshot
 - [ ] 4 ESP8266 state photos (`LOW`, `MODERATE`, `HIGH`, `UNKNOWN`)
 - [ ] 15–20 s clip showing `HIGH` Red + buzzer and `D7` mute latch
@@ -274,7 +276,7 @@ Enter `http://192.168.0.105:8000` (or the board's current LAN IP) into the ESP82
 
 ## Security & Git Hygiene
 
-- **Never commit Wi-Fi credentials:** If adding `floodlens_esp8266.ino` to this repo as a backup, replace your real SSID/password with `"YOUR_WIFI_NAME"` and `"YOUR_WIFI_PASSWORD"` in the repo copy first.
+- **Never commit Wi-Fi credentials:** The tracked `esp8266.ino` keeps `"demo"` as the placeholder for both SSID and password. If editing it locally to flash your board, restore `"demo"` (or flash from a separate local sketch) before committing.
 - **Keep runtime caches untracked:** Add `cache/` to `.gitignore` so local JSON refreshes (`multi_source_latest.json`, `discharge_forecast.json`, `rainfall_forecast.json`) don't pollute commits.
 - **Always close demo tunnels:** Press `Ctrl+C` in PowerShell once testing wraps up so the public URL stops accepting triggers.
 
