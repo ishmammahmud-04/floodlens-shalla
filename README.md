@@ -1,62 +1,230 @@
-# FLOODLENS — Shalla Upazila Flood Intelligence Pipeline
+# FLOODLENS v2
 
-Historical satellite-based surface water monitoring, union-level community exposure
-analysis, and standardized IoT alert dispatch for **Shalla Upazila, Sunamganj District,
-Bangladesh**.
+**Hardware-in-the-Loop Flood Intelligence & Field-Alert Prototype for Shalla Upazila, Sunamganj**
 
-> **Important Distinction:** FLOODLENS maps *past satellite-observed surface water extent*
-> using 30 m Sentinel-1 radar imagery. It is **not** a real-time flood forecast, a water-depth
-> sensor, or a certified emergency-warning system.
+*UFTB IRE 2026 Innovation Summit*  
+Live Dashboard: [floodlensv2.streamlit.app](https://floodlensv2.streamlit.app) | Active Branch: `v2-intelligence`
 
-## Architecture (Software-First, Hardware-Ready)
+---
 
-1. **Satellite Data Layer (Google Earth Engine + Python)**
-   - Dataset: NASA OPERA DSWx-S1 (`OPERA/DSWX/L3_V1/S1`, 30 m radar surface water)
-   - `data_fetcher.py`: Fetches upazila-level passes over `Shalla_Boundary_Source` (HDX ADM3, verified geodesic area **258.68 km²**).
-   - `union_fetcher.py`: Computes pixel-level change detection and single-date snapshots across `Shalla_Unions_Source` (geoBoundaries BGD ADM4 clipped to ADM3; `Sulla` normalized to `Shalla`).
-   - Same-day mosaics use `qualityMosaic` priority (`open water > inundated vegetation > not water > masked`) so `CONF_Confidence` matches the exact winning pixel.
-2. **Decision & Dispatch Layer (`risk_engine.py`, `auto_sync.py`)**
-   - Converts satellite observations into standardized JSON payloads (`LOW`, `MODERATE`, `HIGH`, `UNKNOWN`) with quality guards blocking alerts on low-coverage or suspect monsoon variable passes.
-   - Dispatches via HTTP POST to any compatible receiver (virtual mock receiver now, ESP32 DevKit V1 / ESP32-C3 + local sensors later).
-3. **Interactive Dashboard (`app.py`, Streamlit + Plotly)**
-   - **1. Overview** — Date selector, surface class breakdown, dataset highlights
-   - **2. Historical Time Series** — 2024–2026 radar trend, pass consistency filter, sensor transition gap
-   - **3. Change Detection & Confidence** — Pixel-level dry-to-monsoon change and NASA `CONF_Confidence` tiers
-   - **4. Community Exposure** — Union-level intensity & footprint rankings, latest snapshots, ADM3/ADM4 reconciliation expander
-   - **5. IoT Risk Dispatch** — Payload inspector, dry-run validation, HTTP POST dispatch, session log
-   - **6. Methodology & Limitations** — Band definitions, risk thresholds, documented constraints
+## Overview
 
-## Key Verified Results (`2025-04-06` Dry Baseline → `2025-06-17` Monsoon Peak)
+**FLOODLENS v2** connects historical satellite surface-water monitoring with explainable union-level priority scoring, human-in-the-loop sign-off, and physical **ESP8266** warning hardware. Built for **Shalla Upazila, Sunamganj** (4 core unions), the system turns Earth-observation water-extent records and interactive What-If stress tests into deterministic LED and buzzer alerts—usable both **remotely via a public URL** and **locally offline**.
 
-- **Upazila (`258.68 km²`, clean ~12:05 UTC Sentinel-1A pair):**
-  - Newly mapped water: **196.89 km²** (**76.11%** of Shalla) | Net change: **+195.34 km²**
-  - Persistent non-water: **50.61 km²** | Persistent water: **9.07 km²** | Receding: **1.55 km²**
-  - Confidence: **99.97%** of newly mapped water is high-confidence open water (`194.86 km²`) or confirmed inundated vegetation (`1.97 km²`). Potential inundated vegetation (`CONF_Confidence = 5`) is kept separate and excluded from water totals.
-- **4 Core Unions (`248.93 km²`, `96.23%` of Shalla, `99.78%` avg. valid overlap):**
+---
 
-| Union | Area (km²) | Newly Mapped Water | % of Union Newly Flooded | Share of 4-Union New Water | Latest Snapshot (`2026-12-25`) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Shalla** | 55.58 | 45.07 km² | **81.09%** | 23.71% | 7.96 km² (14.31%) |
-| **Atgaon** | 58.85 | 46.79 km² | **79.50%** | 24.61% | 9.50 km² (16.14%) |
-| **Bahara** | 58.44 | 44.50 km² | **76.16%** | 23.41% | 5.64 km² (9.65%) |
-| **Habibpur** | 76.07 | **53.75 km²** | 70.66% | **28.27%** | 8.35 km² (10.98%) |
+## Key Features
 
-*Note: 12 perimeter slivers totaling **9.75 km²** (**3.77%**) from the ADM3–ADM4 boundary offset are excluded from union rankings and disclosed in the Page 4 reconciliation table.*
+- **7-Page Streamlit Dashboard (`app.py`):**
+  1. `Overview`
+  2. `Historical Time Series`
+  3. `Change Detection & Confidence`
+  4. `Community Exposure`
+  5. `IoT Risk Dispatch`
+  6. `Methodology & Limitations`
+  7. `v2 Intelligence Hub` (`v2_intelligence_page.py`)
+- **Historical Satellite Monitoring:** Tracks surface-water extent across **250 dates** (`FLOODLENS_Shalla_Historical_Water_Extent_2024_2026.csv`) paired with an offline **OPERA Satellite Layer (PNG)** map.
+- **Explainable Multi-Factor Scoring:** Ranks the 4 core unions transparently with adjustable default weights:
+  - Relative Water Expansion (%): `0.30`
+  - Population Exposure Proxy: `0.30`
+  - Mapped Water Footprint (km²): `0.20`
+  - Terrain `<5 m DEM`: `0.20`
+- **Human-in-the-Loop Governance:** Flags `CRITICAL` unions with **Human sign-off: `REQUIRED`**.
+- **Interactive What-If Sliders & Event-Driven Sync:** Adjust extra water expansion (percentage points) and extra 3-day rainfall stress (mm). **Auto-sync What-If to ESP8266** sends `POST /api/risk` **only when the hardware risk tier changes** (avoiding alert spam).
+- **ML Benchmark (v2.1 — Page 7, Tab 3):** Compares **Random Forest** against a **Persistence** baseline across 4 evaluation metrics *(see Results below)*.
+- **Dual-Mode Connectivity:** Run purely offline over LAN (`localhost`), or trigger physical hardware from any external network via `floodlensv2.streamlit.app` + a `cloudflared` HTTPS quick tunnel.
 
-## Demonstration Risk Rules (`risk_engine.py`)
+---
 
-| Tier | Action | Rule |
+## System Architecture
+
+```text
+Satellite Water Data (CSV, 250 dates) + Offline OPERA PNG + Local Forecast Cache (JSON)
+                                     │
+                                     ▼
+                    Streamlit Dashboard (7 Pages)
+                 Page 7: v2 Intelligence Hub (Scoring + What-If)
+                                     │
+                ┌────────────────────┴────────────────────┐
+                │                                         │
+      [Remote Demo Mode]                       [Local Offline Mode]
+  floodlensv2.streamlit.app                    python -m streamlit run app.py
+                │                                         │
+  cloudflared HTTPS Quick Tunnel                Direct LAN HTTP Request
+  (https://<random>.trycloudflare.com)                    │
+                │                                         │
+                └────────────────────┬────────────────────┘
+                                     ▼
+                 ESP8266 NodeMCU / Wemos D1 Mini
+              HTTP Server on LAN (:8000) — NTP Synced
+               ├── GET  /status     (telemetry JSON)
+               └── POST /api/risk   (tier update)
+                                     │
+                                     ▼
+         LEDs (D1 Red, D2 Green, D5 Blue) + Buzzer (D6) + Ack Button (D7)
+```
+
+---
+
+## Hardware Setup (ESP8266)
+
+Board: **ESP8266 (NodeMCU / Wemos D1 Mini)** *(replaces earlier ESP32 pin drafts)*
+
+### Pinout
+
+| ESP8266 Pin | Component | Wiring / Notes |
 | --- | --- | --- |
-| `UNKNOWN` | `HOLD_NO_SIGNAL` | `is_usable != 1` or `valid_coverage_pct < 80%` |
-| `UNKNOWN` | `VERIFY_PASS_QUALITY` | Variable pass (`~11:57` / `~23:56 UTC`) in Jun–Oct with `< 25%` water |
-| `LOW` | `NORMAL_MONITORING` | `< 25%` of Shalla (`< 64.67 km²`) |
-| `MODERATE` | `INCREASE_MONITORING` | `25%` to `< 60%` of Shalla (`64.67–155.20 km²`) |
-| `HIGH` | `ISSUE_WARNING` | `>= 60%` of Shalla (`>= 155.21 km²`) |
+| `D1` | Red LED | `HIGH` risk indicator |
+| `D2` | Green LED | `LOW` risk indicator |
+| `D5` | Blue LED | `MODERATE` risk indicator |
+| `D6` | Active Buzzer | VCC/+ driven directly by `D6` (**active-HIGH**; prevents always-on buzzer) |
+| `D7` | Acknowledge Button | Physical mute button for `HIGH` buzzer |
 
-## Quickstart
+### Deterministic Alert States
 
-1. Place your GCP Earth Engine service-account key at `.secrets/gee-key.json` (git-ignored).
-2. Install Python dependencies (typically `streamlit`, `pandas`, `plotly`, `earthengine-api`, `requests`).
-3. Run the verification suite:
+| Tier | LEDs | Buzzer (`D6`) | Behavior |
+| --- | --- | --- | --- |
+| `LOW` | Green (`D2`) ON | OFF | Normal / low risk |
+| `MODERATE` | Blue (`D5`) ON | OFF | Elevated watch |
+| `HIGH` | Red (`D1`) ON | ON | Pressing `D7` mutes buzzer while Red LED stays latched ON |
+| `UNKNOWN` | All OFF | OFF | Safe hold when no valid tier is set |
+
+### Local HTTP API
+
+Once connected to Wi-Fi and NTP-synced, the ESP8266 prints its local address on the Arduino Serial Monitor (for example, `http://192.168.0.105:8000`):
+
+- **`GET /status`** — Returns live JSON status (e.g., `"system": "FLOODLENS_ESP8266"`, `"risk_level"`).
+- **`POST /api/risk`** — Accepts risk tier updates from the Streamlit dashboard.
+
+---
+
+## Repository Structure
+
+Key files tracked on the `v2-intelligence` branch *(verify exact list against your repo before publishing)*:
+
+```text
+FloodLens/
+├── app.py                                              # Main Streamlit entry point
+├── v2_intelligence_page.py                             # Page 7: v2 Intelligence Hub & auto-sync logic
+├── cloud_ai_server.py                                  # Cloud / forecast intelligence helpers
+├── esp32_server.py                                     # Local IoT bridge module (legacy filename; deployed node is ESP8266)
+├── verify_software.py                                  # Automated software checks (42/42 PASS)
+├── FLOODLENS_Shalla_Historical_Water_Extent_2024_2026.csv
+├── floodlens_esp8266.ino                               # [Optional backup copy — REDACT Wi-Fi credentials first!]
+└── cache/                                              # Auto-generated local runtime cache (keep untracked in Git)
+    ├── multi_source_latest.json
+    ├── discharge_forecast.json
+    └── rainfall_forecast.json
+```
+
+---
+
+## Running FLOODLENS v2
+
+### 1. Power & Verify the ESP8266
+
+1. Flash `floodlens_esp8266.ino` using the Arduino IDE (with your own Wi-Fi SSID and password set **locally**—do not commit real credentials).
+2. Open the Serial Monitor and confirm boot output:
+   - Wi-Fi connected
+   - `Syncing NTP time. synced!`
+   - `ESP8266 IP Address: http://<ESP8266_IP>:8000` (example: `http://192.168.0.105:8000`)
+   - `HTTP server started (/status, /api/risk).`
+3. Verify locally by opening `http://<ESP8266_IP>:8000/status` in a browser on the same Wi-Fi network.
+
+### 2. Option A — Remote Public Demo (No Local Python Needed)
+
+Use this mode when judges or teammates trigger your board from another device or Wi-Fi/mobile network:
+
+1. Start a Cloudflare quick tunnel from a terminal on a laptop connected to the **same Wi-Fi** as the ESP8266:
    ```powershell
-   python verify_software.py
+   cloudflared tunnel --url [http://192.168.0.105:8000](http://192.168.0.105:8000)
+   ```
+   *(Replace `192.168.0.105` with your board's current IP if DHCP assigns a different one. Leave this terminal open and your laptop awake.)*
+2. Copy the temporary `https://<random-words>.trycloudflare.com` URL printed in the terminal.
+   - To **view** live JSON externally, open `https://<random-words>.trycloudflare.com/status`.
+   - To **control** the hardware, use the **base URL only** (no `/status`, no trailing slash).
+3. Open **[floodlensv2.streamlit.app](https://floodlensv2.streamlit.app)** → **`7. v2 Intelligence Hub`**.
+4. Toggle **Auto-sync What-If to ESP8266** **ON**, paste the base `.trycloudflare.com` URL into the URL field, and press **Enter**.
+   *(Each user's browser session is independent, so every remote tester must toggle sync ON and paste the tunnel URL.)*
+5. Change the scenario dropdown or What-If sliders so the `Hardware tier:` label changes (e.g., `HIGH` → `MODERATE`/`LOW` → `HIGH`). Auto-sync only sends when the tier actually changes.
+6. Press **`Ctrl+C`** in the `cloudflared` terminal when finished to close the public link.
+
+> **Important:** Quick tunnel URLs (`trycloudflare.com`) have no uptime SLA and generate a new random URL every time `cloudflared` restarts.
+
+### 3. Option B — Local Offline Backup
+
+Use this mode if venue internet is unavailable:
+
+```bash
+git clone <your-repo-url>
+cd FloodLens
+git checkout v2-intelligence
+# Install your Python environment dependencies, then launch:
+python -m streamlit run app.py
+```
+
+Point the dashboard's ESP8266 URL field to `http://192.168.0.105:8000` (your board's local LAN IP).
+
+---
+
+## Verification & Sample Results
+
+### Automated Software Checks
+
+- `verify_software.py`: **`42/42` PASS**
+
+### Sample Scenario Output (`Dry-to-Monsoon Newly Mapped Water: 2025-04-06 -> 2025-06-17`, default What-If = `0`)
+
+| Metric | Value |
+| --- | --- |
+| 4-Union Mapped Water | `190.11 km²` |
+| Est. Exposed Population (Proxy) | `97,711` |
+| Top Priority Union | `#1 Habibpur` (`85.4/100`, **`CRITICAL`**) |
+| Top-2 Score Gap | `4.43 pts` |
+| Habibpur Flooded Area | `53.75 km²` (`70.7%` of union) |
+| Habibpur Est. Exposed Pop / `<5 m DEM` | `29,923` / `71.0%` |
+| Primary Score Drivers | Est. Population Exposure (`+30.0 pts`), Relative Water Expansion (`+21.2 pts`) |
+| Peak Union Water → Hardware Tier | `81.1%` → **`HIGH`** |
+| Human Sign-Off | **`REQUIRED (tier=CRITICAL)`** |
+
+### v2.1 ML Benchmark (Page 7, Tab 3 — Random Forest vs. Persistence)
+
+| Metric | Random Forest | Persistence Baseline |
+| --- | --- | --- |
+| `[Metric 1]` | `[insert value]` | `[insert value]` |
+| `[Metric 2]` | `[insert value]` | `[insert value]` |
+| `[Metric 3]` | `[insert value]` | `[insert value]` |
+| `[Metric 4]` | `[insert value]` | `[insert value]` |
+
+### Hardware & Evidence Pack
+
+- [ ] `verify_software.py` `42/42` screenshot
+- [ ] 4 ESP8266 state photos (`LOW`, `MODERATE`, `HIGH`, `UNKNOWN`)
+- [ ] 15–20 s clip showing `HIGH` Red + buzzer and `D7` mute latch
+- [ ] Page 7 Tabs 1, 2, and 3 screenshots
+
+---
+
+## Security & Git Hygiene
+
+- **Never commit Wi-Fi credentials:** Before copying `floodlens_esp8266.ino` into this repository, replace your real SSID and password with `"YOUR_WIFI_NAME"` and `"YOUR_WIFI_PASSWORD"`.
+- **Ignore runtime cache files:** Keep `cache/` out of Git (add `cache/` to `.gitignore`) so local forecast JSON updates (`multi_source_latest.json`, `discharge_forecast.json`, `rainfall_forecast.json`) don't clutter commits.
+- **Close tunnels after demos:** Stop `cloudflared` with `Ctrl+C` so no one outside your team can trigger the buzzer after testing.
+
+---
+
+## Limitations
+
+- **Proxy Data & Static Terrain:** Population exposure values are estimates rather than live headcounts; `<5 m DEM` does not model drainage blockages or embankment failures.
+- **Revisit & API Latency:** Satellite passes occur at multi-day intervals (latest pass in the current snapshot: `2026-12-25 23:46 UTC`), limiting detection of sub-daily flash floods; forecast JSONs rely on external API availability.
+- **Prototype Connectivity & Power:** `trycloudflare.com` quick tunnels are strictly for live demos and require the host laptop to remain awake on the same LAN. The current breadboard node runs on USB power without an IP-rated enclosure or battery/solar backup.
+
+---
+
+## Future Work
+
+- Weatherproof PCB enclosure with battery and solar power management
+- **LoRa / GSM (SMS)** failover for off-grid alerting when Wi-Fi or broadband drops
+- Authenticated **MQTT over TLS** (or persistent named tunnels) replacing quick tunnels
+- Integration of real-time upstream river-gauge feeds and local disaster committee validation
+- Multi-node expansion across neighboring Sunamganj/haor upazilas with Bangla voice/SMS alerts
